@@ -885,7 +885,7 @@ LimitNOFILE=65536</code></pre>
       <li><b>Signal và mã thoát</b> cho biết process chết thế nào: 143 SIGTERM không xử lý, 137 SIGKILL (OOM killer hoặc hết thời gian chờ), 134 V8 hết heap. OOM killer có thể giết process vô tội.</li>
       <li><b>Graceful shutdown</b> ngừng nhận việc, kết thúc kết nối dài, giải phóng tài nguyên trong hạn chót ngắn hơn của trình quản lý process. Nhưng mọi process đều có thể bị dừng bất kỳ lúc nào, nên tính đúng đắn phải dựa vào transaction, idempotency và phục hồi khi khởi động. <b>Giới hạn tài nguyên</b> theo service biến sự cố toàn máy thành sự cố cục bộ.</li>
     </ul>
-    <p><b>Chương tiếp theo:</b> <a href="../../syllabus.html?id=1.10">1.10 Runtime, Memory và Concurrency</a>. Chương này nhìn process từ bên ngoài. Chương 1.10 đi vào bên trong runtime: event loop chạy qua những pha nào, garbage collection ảnh hưởng độ trễ ra sao, vì sao việc trích văn bản PDF làm nghẽn mọi request khác, và vì sao hai request đồng thời có thể cho kết quả sai.</p>
+    <p><b>Chương tiếp theo:</b> <a href="c10.html">1.10 Runtime, Memory và Concurrency</a>. Chương này nhìn process từ bên ngoài. Chương 1.10 đi vào bên trong runtime: event loop chạy qua những pha nào, garbage collection ảnh hưởng độ trễ ra sao, vì sao việc trích văn bản PDF làm nghẽn mọi request khác, và vì sao hai request đồng thời có thể cho kết quả sai.</p>
   </section>
 
   <section id="references">

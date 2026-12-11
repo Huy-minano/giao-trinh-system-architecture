@@ -1,0 +1,1143 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.10 · Runtime, Memory và Concurrency — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.10">
+<article id="content" class="doc">
+
+  <h1>Chương 1.10 · Runtime, Memory và Concurrency</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Chương nặng · Thời lượng ước tính: 6–7 giờ · Tiên quyết: <a href="c09.html">1.9 Operating System và Process</a></p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Phân biệt stack và heap, giải thích nguyên lý của garbage collection, và vì sao chương trình có GC vẫn có thể rò rỉ bộ nhớ và có những lần dừng ảnh hưởng tới độ trễ. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Phân biệt concurrency và parallelism, và so sánh ba mô hình phục vụ nhiều request: thread-per-request, event loop, thread nhẹ do runtime quản lý (goroutine, virtual thread). <span class="level-tag">L2</span></li>
+      <li>Mô tả các pha của event loop Node.js cùng hàng microtask, nhận diện và đo được tình trạng event loop bị chặn. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Giải thích race condition, đoạn găng, lock, semaphore và deadlock, và nhận ra race condition trong code bất đồng bộ chạy trên một thread. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Nhận diện và sửa các lỗi phổ biến khi dùng Promise và async/await. <span class="level-tag">L3</span></li>
+      <li>Áp dụng backpressure và giới hạn mức đồng thời, và chọn được giữa chia nhỏ việc, worker thread, child process hay service riêng cho việc nặng CPU. <span class="level-tag">L3</span> <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Chương 1.9 nhìn process từ bên ngoài: hệ điều hành cấp cho nó những gì và giới hạn nó ra sao. Chương này đi vào bên trong runtime: code chạy trên thread nào, bộ nhớ được cấp và thu hồi thế nào, và chuyện gì xảy ra khi nhiều việc cùng diễn ra. Đây là nơi trả lời hai câu hỏi tưởng như mâu thuẫn: làm sao một thread phục vụ được hàng nghìn request, và vì sao hai request cùng lúc lại có thể cho kết quả sai.</p>
+
+    <h3>Hai lời phàn nàn trong cùng một tuần</h3>
+    <p>Sau khi sửa sự cố OOM ở Chương 1.9, API của EAP không còn bị kill nữa. Máy chủ vẫn là 2 vCPU, 4 GB RAM, và việc xử lý tài liệu đã được giới hạn tối đa 2 việc đồng thời. Tuần pilot tiếp theo, đội nhận được hai loại phàn nàn rất khác nhau.</p>
+    <p><b>Lời phàn nàn thứ nhất: “Cứ có ai tải tài liệu lên là chat bị đứng.”</b></p>
+    <ul>
+      <li>Câu trả lời đang hiện ra từng chữ thì dừng lại 5–10 giây, rồi một đoạn dài xuất hiện cùng lúc.</li>
+      <li>Danh sách tài liệu mất vài giây mới mở được.</li>
+      <li>Công cụ giám sát bên ngoài, gọi <code>/health</code> với thời gian chờ 2 giây, ba lần báo API “down” trong một buổi sáng. Thế nhưng process chưa khởi động lại lần nào.</li>
+    </ul>
+    <p>Log truy cập có những dòng như sau:</p>
+    <pre><code>{"level":"info","requestId":"r_8Kd2","method":"GET","path":"/api/v1/documents/d_41","status":200,"durationMs":6812,"dbMs":3}
+{"level":"info","requestId":"r_8Kd3","method":"GET","path":"/health","status":200,"durationMs":6790}</code></pre>
+    <p>(Số liệu minh họa.) Request đọc một tài liệu chỉ tốn 3 ms ở database, nhưng mất gần 7 giây. Biểu đồ CPU trong khoảng đó: một nhân chạy 100%, nhân còn lại gần như rảnh.</p>
+    <p><b>Lời phàn nàn thứ hai: “Gói của chúng tôi cho 100 tài liệu, sao hệ thống đang có 102?”</b> Một tenant dùng gói giới hạn 100 tài liệu. Sau buổi tải tài liệu hàng loạt, họ có 102 tài liệu, còn đội kinh doanh thì hỏi vì sao hạn mức không có tác dụng. Code kiểm tra hạn mức đã có từ Chương 1.8, và test đều qua.</p>
+    <p>Hai sự cố có chung một gốc: cách runtime chạy nhiều việc cùng lúc.</p>
+    <ul>
+      <li><b>Sự cố thứ nhất:</b> một việc chiếm thread duy nhất đang chạy JavaScript, nên mọi việc khác phải chờ.</li>
+      <li><b>Sự cố thứ hai:</b> các việc xen kẽ nhau đúng ở chỗ không được phép xen kẽ.</li>
+    </ul>
+    <p>Ví dụ 1 và Ví dụ 2 lần lượt phân tích trọn vẹn hai sự cố này.</p>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>Chương này dùng trực tiếp nền tảng của Chương 1.9: thread, thread pool của libuv, epoll, các vùng bộ nhớ của một process Node.js. Kiến thức ở đây là nền cho nhiều chương sau:</p>
+    <ul>
+      <li>Concurrency ở tầng database (isolation level, khóa hàng): Chương 2.9.</li>
+      <li>Concurrency giữa nhiều máy: Phần V.</li>
+      <li>Hàng đợi bền vững và worker riêng: Chương 4.13.</li>
+      <li>Độ trễ đuôi (p99) và cách đo: Chương 6.2.</li>
+    </ul>
+    <p>Mọi kiến trúc phân tán đều bắt đầu từ những câu hỏi của chương này, chỉ ở quy mô lớn hơn: ai được chạm vào trạng thái chung, theo thứ tự nào, và khi bên nhận chậm hơn bên gửi thì việc tồn đọng nằm ở đâu.</p>
+
+    <h3>Phạm vi</h3>
+    <aside class="callout" data-kind="note">
+      <p>Chương dùng Node.js làm ví dụ chính vì đó là runtime của EAP. Java, Go và Python được đưa vào để so sánh, vì mỗi runtime chọn một mô hình concurrency khác nhau, và hiểu một mô hình rõ nhất là khi đặt nó cạnh các mô hình khác. Chương không đi vào nội bộ của V8 hay của bộ thu gom rác. Mục tiêu là hiểu đủ để thiết kế, đo và chẩn đoán.</p>
+    </aside>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 Stack, heap và garbage collection</h3>
+      <p>Mỗi chương trình cần chỗ để giữ dữ liệu trong lúc chạy. Có hai loại dữ liệu với vòng đời rất khác nhau. Biến cục bộ của một hàm chỉ sống tới khi hàm kết thúc. Một đối tượng như phiên hội thoại hay một kết nối trong pool thì sống qua nhiều lời gọi hàm, và không ai biết trước nó sống bao lâu. Runtime dùng hai vùng nhớ khác nhau cho hai loại này.</p>
+      <aside class="callout" data-kind="term" data-term="Stack vs Heap" data-vi="Ngăn xếp và vùng nhớ động">
+        <p><strong>Ngăn xếp (stack)</strong> — vùng nhớ riêng của <em>mỗi thread</em>, tổ chức theo kiểu vào sau ra trước. Mỗi lời gọi hàm đẩy vào một khung (frame) chứa tham số, biến cục bộ và địa chỉ quay về. Khi hàm trả về, khung bị bỏ đi. Cấp và thu hồi chỉ là dịch một con trỏ, nên rất rẻ, nhưng kích thước stack nhỏ và cố định.
+          <strong>Vùng nhớ động (heap)</strong> — vùng nhớ dùng chung cho các đối tượng có vòng đời không gắn với một lời gọi hàm. Cấp phát linh hoạt, nhưng phải có cơ chế biết khi nào một đối tượng không còn cần để thu hồi.</p>
+      </aside>
+      <p>Trong JavaScript, đối tượng, mảng, chuỗi dài và closure nằm trên heap. Biến cục bộ giữ tham chiếu tới chúng. Engine tự quyết định chi tiết đặt dữ liệu ở đâu, và người viết code không điều khiển được. Hai hệ quả thực tế:</p>
+      <ul>
+        <li><b>Stack có giới hạn.</b> Đệ quy quá sâu, ví dụ duyệt cây mục lục của một PDF có cấu trúc lồng bất thường, làm tràn stack. V8 ném lỗi <code>RangeError: Maximum call stack size exceeded</code>. Stack mặc định của V8 vào khoảng 1 MB. Với dữ liệu do người dùng cung cấp, nên duyệt bằng vòng lặp với ngăn xếp tự quản lý thay vì đệ quy không giới hạn độ sâu.</li>
+        <li><b>Heap cần được dọn.</b> Đây là việc của garbage collector.</li>
+      </ul>
+      <p>Có ba cách thu hồi bộ nhớ heap:</p>
+      <table>
+        <thead><tr><th style="width:22%">Cách</th><th>Cơ chế</th><th style="width:30%">Ví dụ</th></tr></thead>
+        <tbody>
+          <tr><td>Thủ công</td><td>Người viết code tự gọi giải phóng. Nhanh và dự đoán được, nhưng dễ sai: quên giải phóng (rò rỉ), giải phóng hai lần, dùng vùng nhớ đã giải phóng (lỗ hổng bảo mật kinh điển)</td><td>C (<code>malloc</code>/<code>free</code>); Rust dùng quy tắc sở hữu để trình biên dịch tự chèn việc giải phóng</td></tr>
+          <tr><td>Đếm tham chiếu</td><td>Mỗi đối tượng đếm số tham chiếu tới nó, về 0 thì thu hồi ngay. Không có pha dừng lớn, nhưng không tự thu hồi được vòng tham chiếu (A trỏ B, B trỏ A)</td><td>CPython (kèm bộ dò vòng tham chiếu), Swift</td></tr>
+          <tr><td>Tracing GC</td><td>Định kỳ đi từ các <em>gốc</em> (biến trên stack, biến toàn cục) theo mọi tham chiếu, đánh dấu những gì tới được. Phần còn lại là rác</td><td>V8 (Node.js), JVM, Go, .NET</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="term" data-term="Garbage Collection" data-vi="Thu gom rác">
+        <p><strong>Thu gom rác (Garbage Collection, GC)</strong> — cơ chế runtime tự động thu hồi bộ nhớ của những đối tượng không còn <em>truy cập được</em> từ gốc. Tiêu chí là “còn đường tham chiếu tới hay không”, không phải “chương trình có còn cần hay không”. Sự khác biệt giữa hai tiêu chí này là nguồn gốc của rò rỉ bộ nhớ trong ngôn ngữ có GC.</p>
+      </aside>
+      <h4>GC theo thế hệ và những lần dừng</h4>
+      <p>Phần lớn GC hiện đại dựa trên một quan sát thực nghiệm gọi là <b>giả thuyết thế hệ</b>: phần lớn đối tượng chết rất trẻ. Đối tượng tạo ra để xử lý một request (body đã parse, kết quả truy vấn, chuỗi JSON phản hồi) thường thành rác ngay khi request xong. Vì vậy V8 chia heap làm hai vùng:</p>
+      <ul>
+        <li><b>Thế hệ trẻ (young generation):</b> nhỏ, nơi mọi đối tượng mới được cấp. Được dọn thường xuyên và nhanh, vì chỉ cần chép số ít đối tượng còn sống ra chỗ khác.</li>
+        <li><b>Thế hệ già (old generation):</b> lớn, chứa đối tượng đã sống qua vài lần dọn. Được dọn ít hơn bằng cách đánh dấu, quét và nén. Phần lớn việc đánh dấu chạy trên các thread phụ, song song với JavaScript. Nhưng vẫn có những pha ngắn mà thread chính phải dừng.</li>
+      </ul>
+      <aside class="callout" data-kind="foundation">
+        <p><b>GC pause là một phần của độ trễ.</b> Trong lúc GC dừng thread chính, không request nào được xử lý. Các lần dừng của V8 thường chỉ vài mili giây, nhưng tăng theo kích thước và độ phức tạp của heap. Khi heap tiến gần giới hạn, GC chạy dày hơn, mỗi lần thu hồi được ít hơn, và có lúc process dành phần lớn thời gian CPU cho GC. Triệu chứng: CPU cao, độ trễ p99 tăng vọt, rồi cuối cùng là “JavaScript heap out of memory” (Chương 1.9).
+          Cờ <code>--trace-gc</code> in mỗi lần dọn ra stderr, đủ để nhận ra tình trạng này:</p>
+        <pre><code>[2143:0x5a1c]  81234 ms: Mark-Compact 980.2 (1012.5) -&gt; 975.8 (1010.0) MB, 820.4 / 0.0 ms ... allocation failure
+[2143:0x5a1c]  82911 ms: Mark-Compact 981.0 (1012.5) -&gt; 977.1 (1010.0) MB, 846.9 / 0.0 ms ... allocation failure</code></pre>
+        <p>(Minh họa.) Mỗi lần dọn mất khoảng 0,8 giây mà chỉ thu hồi được vài MB, và lặp lại sau chưa tới 2 giây: heap gần như đầy đối tượng còn sống. Đây không phải vấn đề cần tinh chỉnh GC, mà là dấu hiệu rò rỉ hoặc dữ liệu quá lớn cho process.</p>
+      </aside>
+      <p>Các runtime khác đánh đổi khác nhau. Bộ GC của Go chủ yếu chạy đồng thời với chương trình để giữ pause ngắn, và đổi lại tốn thêm CPU. JVM có nhiều bộ GC để chọn: G1 là mặc định từ JDK 9, còn ZGC hướng tới pause rất ngắn với heap lớn. Không có GC nào vừa không dừng, vừa không tốn CPU, vừa không tốn thêm bộ nhớ: đó là một tam giác đánh đổi.</p>
+
+      <h4>Rò rỉ bộ nhớ khi đã có GC</h4>
+      <aside class="callout" data-kind="term" data-term="Memory Leak" data-vi="Rò rỉ bộ nhớ">
+        <p><strong>Rò rỉ bộ nhớ (Memory Leak)</strong> — bộ nhớ không còn được chương trình dùng tới nhưng không được thu hồi, nên tổng bộ nhớ tăng dần theo thời gian chạy. Trong ngôn ngữ có GC, rò rỉ nghĩa là đối tượng vẫn còn đường tham chiếu từ gốc dù chương trình không bao giờ dùng lại nó.</p>
+      </aside>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “JavaScript có GC nên không thể rò rỉ bộ nhớ.” <b>Thực tế:</b> GC chỉ thu hồi những gì <em>không tới được</em>. Những nguồn rò rỉ thường gặp trong backend Node.js:</p>
+        <ul>
+          <li>Cache dạng <code>Map</code> toàn cục không có giới hạn kích thước hay thời hạn, ví dụ cache embedding theo nội dung câu hỏi.</li>
+          <li>Event listener được đăng ký lặp lại mà không gỡ (Ví dụ 5).</li>
+          <li><code>setInterval</code> không được hủy, giữ closure và mọi thứ closure đó tham chiếu.</li>
+          <li>Map lưu trạng thái theo <code>requestId</code>, được xóa ở nhánh thành công nhưng quên xóa ở nhánh lỗi.</li>
+          <li>Mảng “tạm để debug” mà ai đó quên xóa.</li>
+        </ul>
+        <p><b>Hệ quả nếu hiểu sai:</b> RSS tăng đều mỗi ngày, GC chạy ngày càng dày, độ trễ tăng dần, rồi process chết vì hết heap. Đội khởi động lại định kỳ và coi đó là bình thường.</p>
+      </aside>
+      <aside class="callout" data-kind="practice">
+        <p><b>Chẩn đoán rò rỉ bằng số đo, không bằng đoán.</b></p>
+        <ol>
+          <li>Theo dõi <code>heapUsed</code> theo thời gian. Rò rỉ thể hiện ở chỗ mức <em>đáy</em> sau mỗi lần GC tăng dần. Đỉnh cao không phải là rò rỉ.</li>
+          <li>Chụp hai heap snapshot cách nhau một khoảng tải, rồi so sánh trong Chrome DevTools để xem loại đối tượng nào tăng. Dùng <code>v8.writeHeapSnapshot()</code> hoặc khởi động với <code>--heapsnapshot-signal=SIGUSR2</code>.</li>
+          <li>Xem “retainers”, tức chuỗi tham chiếu giữ đối tượng còn sống. Nó thường chỉ thẳng tới Map hay listener gây rò rỉ.</li>
+        </ol>
+        <p>Lưu ý: chụp snapshot dừng process trong vài giây và cần thêm bộ nhớ cỡ bằng heap. Nên làm trên staging với tải tái hiện, hoặc trên một instance đã được rút khỏi lưu lượng.</p>
+      </aside>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 Concurrency và parallelism</h3>
+      <aside class="callout" data-kind="term" data-term="Concurrency vs Parallelism" data-vi="Tính đồng thời và tính song song">
+        <p><strong>Tính đồng thời (concurrency)</strong> — khả năng xử lý nhiều việc có khoảng thời gian chồng lên nhau: việc này chưa xong thì việc kia đã bắt đầu, và chúng tiến triển xen kẽ. <strong>Tính song song (parallelism)</strong> — thực thi nhiều việc <em>tại cùng một thời điểm</em> trên nhiều đơn vị xử lý. Concurrency là cách tổ chức chương trình. Parallelism là cách thực thi.</p>
+      </aside>
+      <p>Rob Pike tóm tắt: “Concurrency is about dealing with lots of things at once. Parallelism is about doing lots of things at once.” Concurrency là <em>xoay xở</em> với nhiều việc cùng lúc, parallelism là <em>làm</em> nhiều việc cùng lúc. Có thể có concurrency mà không có parallelism: một người nấu ba món, bật bếp món này trong lúc chờ nồi kia sôi. Và parallelism chỉ có ích khi có nhiều “người nấu”.</p>
+      <p>Với EAP, cả hai đều xuất hiện:</p>
+      <table>
+        <thead><tr><th style="width:24%"></th><th>Concurrency</th><th>Parallelism</th></tr></thead>
+        <tbody>
+          <tr><td>Ví dụ trong EAP</td><td>Một thread JavaScript phục vụ 40 luồng chat đang stream. Mỗi luồng dành hơn 99% thời gian chờ token từ nhà cung cấp LLM</td><td>Hai PDF được phân tích cùng lúc trên hai nhân CPU</td></tr>
+          <tr><td>Có ích khi</td><td>Việc chủ yếu là <b>chờ</b> (I/O-bound)</td><td>Việc chủ yếu là <b>tính</b> (CPU-bound) và có nhiều nhân</td></tr>
+          <tr><td>Giới hạn bởi</td><td>Bộ nhớ và tài nguyên giữ cho mỗi việc đang chờ (socket, kết nối pool)</td><td>Số nhân CPU và phần việc buộc phải chạy tuần tự</td></tr>
+        </tbody>
+      </table>
+      <h4>Có bao nhiêu việc đang diễn ra cùng lúc?</h4>
+      <p>Định luật Little (Chương 1.2) cho câu trả lời: <b>số việc đồng thời = thông lượng × thời gian mỗi việc</b>. Giờ cao điểm pilot, EAP nhận khoảng 5 câu hỏi mỗi giây, mỗi câu trả lời stream trong khoảng 8 giây. Như vậy có khoảng 5 × 8 = 40 luồng chat đồng thời. Con số này quyết định mô hình nào chịu được tải:</p>
+      <ul>
+        <li>Nếu mỗi luồng cần một thread hệ điều hành, server cần 40 thread chủ yếu ngồi chờ.</li>
+        <li>Nếu dùng event loop, đó chỉ là 40 socket trong epoll (Chương 1.9).</li>
+      </ul>
+      <p>Mục 3.3 so sánh các mô hình này.</p>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Định luật Amdahl: giới hạn của parallelism.</b> Nếu một phần <i>p</i> của công việc chạy song song được trên <i>n</i> nhân, phần còn lại buộc phải tuần tự, thì tốc độ tăng tối đa là <code>1 / ((1 − p) + p / n)</code>. Với <i>p</i> = 0,9: hai nhân cho tối đa 1,82 lần; vô hạn nhân cũng chỉ 10 lần.
+          Phần tuần tự, như ghi vào một bảng, chờ một khóa hay gọi một dịch vụ ngoài có giới hạn, quyết định trần của mọi nỗ lực song song hóa. Thêm nhân hay thêm thread mà không giảm phần tuần tự thì không vượt được trần đó.</p>
+      </aside>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 Ba mô hình phục vụ nhiều request</h3>
+      <p>Mọi server phải trả lời một câu hỏi: khi một request đang chờ database hay nhà cung cấp LLM, cái gì giữ trạng thái của nó, và CPU làm gì trong lúc đó? Có ba câu trả lời chính.</p>
+
+      <h4>Mô hình 1: mỗi request một thread (thread-per-request)</h4>
+      <p>Server có một pool thread hệ điều hành, ví dụ Tomcat của Java mặc định tối đa 200 thread. Mỗi request được giao cho một thread, và thread đó chạy code của request từ đầu tới cuối. Khi code gọi database, thread bị chặn trong system call (I/O blocking, Chương 1.9), và kernel cho thread khác chạy.</p>
+      <ul>
+        <li><b>Ưu điểm:</b> code viết tuần tự, dễ đọc, stack trace đầy đủ. Việc nặng CPU tự động được chia cho các nhân, vì mỗi thread là một đơn vị lập lịch.</li>
+        <li><b>Nhược điểm:</b> mỗi request đang chờ chiếm một thread, kèm stack riêng (Java mặc định đặt chỗ khoảng 1 MB mỗi thread). Số request đồng thời bị giới hạn bởi kích thước pool. Khi một phụ thuộc chậm đi, mọi thread đều kẹt chờ nó, và request mới phải xếp hàng dù CPU rảnh (Ví dụ 4). Các thread dùng chung bộ nhớ, nên mọi trạng thái chung phải được đồng bộ.</li>
+      </ul>
+
+      <aside class="callout" data-kind="term" data-term="Event Loop" data-vi="Vòng lặp sự kiện">
+        <p><strong>Vòng lặp sự kiện (Event Loop)</strong> — mô hình trong đó một thread duy nhất lặp đi lặp lại hai việc: chờ sự kiện (I/O sẵn sàng, timer tới hạn), rồi chạy đoạn code đã đăng ký cho sự kiện đó. Mỗi đoạn code chạy tới khi xong mới tới đoạn khác. Thao tác I/O không chặn thread, mà đăng ký callback để được gọi lại khi có kết quả.</p>
+      </aside>
+      <h4>Mô hình 2: event loop</h4>
+      <p>Đây là mô hình của Node.js, của Nginx (mỗi worker process một event loop), của Redis (phần thực thi lệnh) và của <code>asyncio</code> trong Python. Request đang chờ không chiếm thread. Nó chỉ là một socket trong epoll, cộng một closure trên heap chứa trạng thái để chạy tiếp.</p>
+      <ul>
+        <li><b>Ưu điểm:</b> số kết nối đang chờ có thể rất lớn với chi phí thấp. Code JavaScript không bao giờ bị ngắt giữa chừng bởi code JavaScript khác, nên không có loại race condition ở mức từng câu lệnh như với nhiều thread.</li>
+        <li><b>Nhược điểm:</b> chỉ một thread chạy code ứng dụng. Mọi việc nặng CPU hoặc thao tác blocking làm <em>tất cả</em> request khác phải chờ. Muốn dùng nhiều nhân phải chạy nhiều process hoặc worker. Code phải viết theo kiểu bất đồng bộ: hàm async chỉ gọi được từ ngữ cảnh async, nên tính bất đồng bộ “lan” khắp codebase.</li>
+      </ul>
+
+      <h4>Mô hình 3: thread nhẹ do runtime quản lý</h4>
+      <p>Mô hình này cho viết code blocking tuần tự như mô hình 1, nhưng chi phí chờ gần như mô hình 2. Runtime tạo các thread “ảo” rất rẻ, và tự ánh xạ chúng lên một số ít thread hệ điều hành (gọi là mô hình M:N).</p>
+      <ul>
+        <li><b>Goroutine của Go:</b> stack khởi đầu chỉ 2 KB và tự lớn lên khi cần (từ Go 1.4), nên chương trình có thể có hàng trăm nghìn goroutine. Bộ lập lịch của Go chạy chúng trên số thread bằng số nhân (<code>GOMAXPROCS</code>). Khi goroutine chờ mạng, runtime gửi socket vào epoll và cho goroutine khác chạy. Đó là event loop được runtime giấu đi.</li>
+        <li><b>Virtual thread của Java:</b> chính thức từ JDK 21 (JEP 444). Khi một virtual thread gọi thao tác blocking, JVM “tháo” nó khỏi thread hệ điều hành đang mang nó (carrier thread), và cho virtual thread khác chạy trên carrier đó. Trước JDK 24, virtual thread đang ở trong khối <code>synchronized</code> không tháo được (gọi là bị “ghim”, pinning), và việc chờ I/O khi bị ghim chặn luôn carrier. JDK 24 (JEP 491) gỡ phần lớn hạn chế này.</li>
+      </ul>
+      <aside class="callout" data-kind="context">
+        <p><b>Python là một trường hợp riêng.</b> Trong CPython, Global Interpreter Lock (GIL) chỉ cho một thread thực thi bytecode Python tại một thời điểm. Thread vẫn hữu ích cho việc chờ I/O, vì GIL được nhả khi chờ. Nhưng việc nặng CPU viết bằng Python thuần không chạy song song được bằng thread, nên phải dùng nhiều process. Từ Python 3.13 có bản build thử nghiệm không có GIL (PEP 703). Khi đánh giá một hệ thống Python, cần biết nó chạy bản nào và thư viện có hỗ trợ không.</p>
+      </aside>
+      <aside class="callout" data-kind="principle">
+        <p><b>Không mô hình nào làm việc chờ biến mất. Mô hình chỉ quyết định việc chờ được giữ ở đâu và tốn gì.</b> Thread-per-request giữ việc chờ trong thread, nên giới hạn là số thread. Event loop giữ nó trong closure và socket, nên giới hạn là bộ nhớ và cái giá là phải giữ thread chính luôn rảnh. Thread nhẹ giữ nó trong stack nhỏ do runtime quản lý.
+          Cả ba mô hình đều không làm database nhanh hơn hay pool kết nối lớn hơn. Nếu 1.000 request cùng chờ một pool 10 kết nối, thì 990 request vẫn xếp hàng, dù chúng đang chờ bằng thread, closure hay virtual thread.
+          <br><b>Ngoại lệ:</b> với việc thuần CPU, mô hình quyết định trực tiếp hiệu năng: event loop một thread chỉ dùng được một nhân, còn thread-per-request và thread nhẹ dùng được mọi nhân.</p>
+      </aside>
+      <aside class="callout" data-kind="context">
+        <p><b>Vì sao EAP chọn Node.js.</b> Tải của EAP chủ yếu là chờ: chờ LLM stream câu trả lời, chờ PostgreSQL, chờ dịch vụ embedding. Đội 6 người dùng TypeScript cho cả frontend lẫn backend (Chương 1.3). Event loop phục vụ tốt dạng tải này. Cái giá là phải tách mọi việc nặng CPU ra khỏi thread chính, và chương này chỉ ra cách làm. Một hệ thống chủ yếu tính toán, như xử lý ảnh hay mô phỏng, sẽ có kết luận khác.</p>
+      </aside>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 Event loop của Node.js nhìn gần</h3>
+      <p>Chương 1.9 mô tả event loop là một vòng lặp quanh <code>epoll_wait</code>. Nhìn gần hơn, mỗi vòng đi qua một chuỗi pha cố định. Mỗi pha có hàng callback riêng, theo tài liệu của Node.js:</p>
+      <table>
+        <thead><tr><th style="width:22%">Pha</th><th>Chạy những gì</th></tr></thead>
+        <tbody>
+          <tr><td>timers</td><td>Callback của <code>setTimeout</code>, <code>setInterval</code> đã tới hạn</td></tr>
+          <tr><td>pending callbacks</td><td>Một số callback I/O bị hoãn từ vòng trước, ví dụ một số lỗi TCP</td></tr>
+          <tr><td>idle, prepare</td><td>Dùng nội bộ</td></tr>
+          <tr><td>poll</td><td>Lấy sự kiện I/O mới và chạy callback I/O. Khi không còn việc gì, event loop ngủ ở đây trong <code>epoll_wait</code></td></tr>
+          <tr><td>check</td><td>Callback của <code>setImmediate</code></td></tr>
+          <tr><td>close callbacks</td><td>Callback của sự kiện <code>'close'</code>, ví dụ socket bị đóng</td></tr>
+        </tbody>
+      </table>
+      <p>Thứ tự chi tiết giữa các pha đã thay đổi theo phiên bản: từ libuv 1.45 (Node.js 20), timer được chạy sau pha poll thay vì trước. Code không nên phụ thuộc vào thứ tự giữa <code>setTimeout(fn, 0)</code> và <code>setImmediate(fn)</code>: khi gọi từ module chính, thứ tự của chúng không xác định.</p>
+      <h4>Hàng microtask</h4>
+      <p>Ngoài các pha còn hai hàng đợi đặc biệt, được xử lý <em>sau mỗi callback</em>, trước khi event loop làm bất cứ việc gì khác:</p>
+      <ol>
+        <li>Hàng <code>process.nextTick</code>.</li>
+        <li>Hàng microtask của Promise: các đoạn <code>.then</code> và phần tiếp theo sau mỗi <code>await</code>.</li>
+      </ol>
+      <pre><code>setTimeout(() =&gt; console.log("timeout"), 0);
+setImmediate(() =&gt; console.log("immediate"));
+Promise.resolve().then(() =&gt; console.log("promise"));
+process.nextTick(() =&gt; console.log("nextTick"));
+console.log("sync");
+
+// Kết quả: sync → nextTick → promise → (timeout và immediate theo thứ tự không xác định)</code></pre>
+      <p>Code đồng bộ chạy trước. Khi nó xong, hàng nextTick được xử lý, rồi tới hàng microtask. Chỉ sau đó event loop mới đi tiếp sang các pha.</p>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Chạy tới khi xong (run-to-completion).</b> Một đoạn JavaScript bắt đầu từ một callback, hoặc từ chỗ tiếp tục sau một <code>await</code>, sẽ chạy liền một mạch tới <code>await</code> tiếp theo hoặc tới khi hàm trả về. Không có gì ngắt được nó, kể cả GC chỉ chen vào ở những điểm an toàn. Hai hệ quả, đối xứng nhau:</p>
+        <ul>
+          <li><b>Tốt:</b> giữa hai <code>await</code>, code của bạn thấy trạng thái trong bộ nhớ không đổi. Không cần khóa để bảo vệ một câu lệnh <code>count++</code>.</li>
+          <li><b>Xấu:</b> thời gian của đoạn chạy liền mạch dài nhất là độ trễ tối thiểu mà <em>mọi</em> request khác phải chịu. Một đoạn 2 giây làm mọi request khác chậm ít nhất 2 giây.</li>
+        </ul>
+      </aside>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Đặt việc nặng vào hàm <code>async</code> thì nó thành bất đồng bộ và không chặn.” <b>Thực tế:</b> <code>async</code> chỉ làm hàm trả về Promise. Phần code tính toán bên trong vẫn chạy trên thread chính. Kể cả vòng lặp kiểu <code>for (const page of pages) await parsePage(page)</code>: nếu <code>parsePage</code> chỉ tính toán đồng bộ rồi trả kết quả, mỗi <code>await</code> chỉ nhường cho hàng microtask, không nhường cho event loop xử lý I/O. Toàn bộ vòng lặp vẫn chặn mọi request khác.
+          <b>Hệ quả nếu hiểu sai:</b> đội tin rằng code đã “bất đồng bộ”, nên đi tìm nguyên nhân chậm ở database hay mạng, trong khi chính thread chính đang bận tính (Ví dụ 1).</p>
+      </aside>
+      <h4>Đo event loop</h4>
+      <p>Không thể sửa thứ không đo. Node.js cung cấp hai chỉ số:</p>
+      <ul>
+        <li><b>Event loop delay:</b> một timer đáng lẽ chạy sau X ms thì thực tế chạy trễ bao nhiêu. Đây là thời gian một việc mới phải chờ trước khi được xử lý.</li>
+        <li><b>Event loop utilization (ELU):</b> tỉ lệ thời gian event loop đang làm việc thay vì ngủ chờ sự kiện. ELU gần 1 nghĩa là thread chính bão hòa.</li>
+      </ul>
+      <pre><code>// api/src/observability/runtime-metrics.ts
+import { monitorEventLoopDelay, performance } from "node:perf_hooks";
+
+const delay = monitorEventLoopDelay({ resolution: 20 });   // lấy mẫu mỗi 20 ms
+delay.enable();
+let lastElu = performance.eventLoopUtilization();
+
+setInterval(() =&gt; {
+  const elu = performance.eventLoopUtilization(lastElu);   // chênh lệch so với lần đo trước
+  lastElu = performance.eventLoopUtilization();
+  logger.info({
+    loopDelayP99Ms: delay.percentile(99) / 1e6,              // histogram tính bằng nano giây
+    loopDelayMaxMs: delay.max / 1e6,
+    eventLoopUtilization: Number(elu.utilization.toFixed(2)),
+    heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1e6),
+  }, "runtime");
+  delay.reset();
+}, 10_000).unref();</code></pre>
+      <aside class="callout" data-kind="practice">
+        <p>Đưa event loop delay p99 vào giám sát như một chỉ số hạng nhất, ngang với CPU và RAM. Với một API thông thường, p99 dưới vài chục mili giây là khỏe mạnh. Hàng trăm mili giây trở lên nghĩa là có code chặn thread chính. Khi chỉ số này cao, profile CPU (<code>node --cpu-prof</code>, hoặc Chrome DevTools gắn qua <code>--inspect</code>) sẽ chỉ ra hàm nào đang chiếm thread.</p>
+      </aside>
+      <h4>Việc gì làm chặn event loop?</h4>
+      <table>
+        <thead><tr><th style="width:36%">Việc trong EAP</th><th style="width:18%">Loại</th><th>Chạy ở đâu</th></tr></thead>
+        <tbody>
+          <tr><td>Truy vấn PostgreSQL, gọi LLM, gọi dịch vụ embedding</td><td>I/O-bound</td><td>Socket trong epoll. Không chặn</td></tr>
+          <tr><td>Đọc, ghi file; <code>dns.lookup</code>; Argon2</td><td>I/O hoặc CPU</td><td>Thread pool của libuv (Chương 1.9). Không chặn thread chính, nhưng có thể nghẽn pool</td></tr>
+          <tr><td>Phân tích PDF bằng thư viện JavaScript</td><td>CPU-bound</td><td><b>Thread chính.</b> Chặn</td></tr>
+          <tr><td><code>JSON.parse</code> / <code>JSON.stringify</code> dữ liệu vài chục MB</td><td>CPU-bound</td><td><b>Thread chính.</b> Chặn</td></tr>
+          <tr><td>Regex trên văn bản dài, đặc biệt regex có thể backtrack bùng nổ (ReDoS)</td><td>CPU-bound</td><td><b>Thread chính.</b> Chặn, có khi hàng giây</td></tr>
+          <tr><td>Hàm <code>*Sync</code>: <code>fs.readFileSync</code>, <code>crypto.pbkdf2Sync</code></td><td>Blocking</td><td><b>Thread chính.</b> Chặn</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Event loop chậm thì tăng <code>UV_THREADPOOL_SIZE</code>.” <b>Thực tế:</b> thread pool chỉ chạy những việc libuv giao cho nó (Chương 1.9). Code JavaScript như phân tích PDF hay <code>JSON.parse</code> luôn chạy trên thread chính, dù thread pool lớn bao nhiêu. Tăng thread pool chỉ có ích khi số đo cho thấy chính pool bị nghẽn, ví dụ nhiều thao tác <code>fs</code> và Argon2 xếp hàng. <b>Hệ quả nếu hiểu sai:</b> cấu hình thay đổi, triệu chứng giữ nguyên.</p>
+      </aside>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 Race condition, đoạn găng, lock và deadlock</h3>
+      <aside class="callout" data-kind="term" data-term="Race Condition" data-vi="Tình trạng tranh chấp">
+        <p><strong>Tình trạng tranh chấp (Race Condition)</strong> — lỗi xảy ra khi kết quả của chương trình phụ thuộc vào thứ tự hay thời điểm xen kẽ của các thao tác đồng thời trên một trạng thái chung, và có ít nhất một thứ tự xen kẽ cho kết quả sai. Lỗi này thường không tái hiện được khi chạy từng việc một, nên test tuần tự không bắt được.</p>
+      </aside>
+      <p>Hầu hết race condition thuộc một trong hai dạng:</p>
+      <ul>
+        <li><b>Kiểm tra rồi hành động (check-then-act):</b> đọc trạng thái để quyết định, rồi hành động dựa trên quyết định đó. Nếu trạng thái đổi giữa hai bước, quyết định đã lỗi thời. Ví dụ: kiểm tra hạn mức còn chỗ, rồi thêm tài liệu.</li>
+        <li><b>Đọc, sửa, ghi (read-modify-write):</b> đọc một giá trị, tính giá trị mới, ghi đè. Hai bên cùng đọc giá trị cũ thì một bản cập nhật bị mất. Đây là lost update đã gặp ở Chương 1.7.</li>
+      </ul>
+      <h4>Vì sao race condition vẫn xảy ra với một thread</h4>
+      <p>Với nhiều thread, ngay một câu lệnh <code>count++</code> cũng không an toàn: nó gồm ba bước đọc, cộng, ghi, và hai thread có thể xen kẽ giữa các bước. Node.js tránh được dạng này nhờ cơ chế chạy tới khi xong (mục 3.4). Nhưng <b>mỗi <code>await</code> là một điểm xen kẽ</b>. Trong lúc một request chờ database, request khác được chạy, và có thể thay đổi đúng trạng thái mà request đầu vừa đọc. Đoạn kiểm tra hạn mức của Chương 1.8:</p>
+      <pre><code>const used = await this.docs.countByTenant(actor.tenantId);      // (a) đọc: 99
+if (used &gt;= actor.plan.maxDocuments) throw quotaExceeded();      // (b) quyết định: còn chỗ
+// ... vài giây trích văn bản, tạo embedding: rất nhiều điểm await ...
+await this.docs.insert(tx, { ... });                             // (c) hành động: thêm tài liệu</code></pre>
+      <p>Hai upload cùng lúc của một tenant đang có 99 tài liệu: cả hai đọc được 99 ở bước (a), cả hai qua bước (b), cả hai thêm ở bước (c). Kết quả là 101. Khoảng cách giữa (a) và (c) càng dài, tức càng nhiều việc chậm xen giữa, cửa sổ tranh chấp càng rộng. Upload của EAP có khoảng cách vài chục giây, nên tranh chấp gần như chắc chắn xảy ra khi tải hàng loạt.</p>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Node.js đơn luồng nên không có race condition.” <b>Thực tế:</b> đơn luồng chỉ loại bỏ xen kẽ <em>bên trong</em> một đoạn đồng bộ. Xen kẽ tại <code>await</code> vẫn còn. Trạng thái chung lại thường không nằm trong process mà ở database, nơi nhiều request, nhiều instance và nhiều job cùng đọc ghi. <b>Hệ quả nếu hiểu sai:</b> vượt hạn mức, gửi email hai lần, trừ kho hai lần, và những lỗi chỉ xuất hiện khi tải cao.</p>
+      </aside>
+      <h4>Đoạn găng và lock</h4>
+      <aside class="callout" data-kind="term" data-term="Critical Section" data-vi="Đoạn găng">
+        <p><strong>Đoạn găng (Critical Section)</strong> — đoạn code truy cập trạng thái chung mà để kết quả đúng, tại mỗi thời điểm chỉ được phép có một luồng thực thi bên trong. Bảo vệ đoạn găng nghĩa là làm cho chuỗi “đọc, quyết định, ghi” trở thành không thể chia cắt (nguyên tử) đối với các luồng khác.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Mutex and Semaphore" data-vi="Khóa loại trừ và đèn hiệu">
+        <p><strong>Khóa loại trừ (mutex)</strong> — công cụ cho phép tối đa <em>một</em> bên giữ khóa. Bên khác muốn vào đoạn găng phải chờ tới khi khóa được nhả. <strong>Đèn hiệu (semaphore)</strong> — bộ đếm cho phép tối đa <em>N</em> bên cùng vào. Mutex là semaphore với N = 1. Semaphore dùng để giới hạn mức đồng thời, như giới hạn 2 việc xử lý tài liệu của EAP (Chương 1.9).</p>
+      </aside>
+      <p>Đây là semaphore mà EAP dùng từ Chương 1.9. Trong Node.js, nó chỉ cần vài dòng, vì phần thân <code>acquire</code> trước <code>await</code> chạy liền mạch:</p>
+      <pre><code>// api/src/shared/semaphore.ts
+export class Semaphore {
+  private waiters: Array&lt;() =&gt; void&gt; = [];
+  constructor(private available: number, private readonly maxQueue: number) {}
+
+  async acquire(): Promise&lt;() =&gt; void&gt; {
+    if (this.available &gt; 0) { this.available--; return this.releaser(); }
+    if (this.waiters.length &gt;= this.maxQueue) {
+      throw new AppError("busy", 503, "Hệ thống đang bận, hãy thử lại sau.");   // hàng đợi có giới hạn
+    }
+    await new Promise&lt;void&gt;((resolve) =&gt; this.waiters.push(resolve));
+    return this.releaser();
+  }
+
+  private releaser(): () =&gt; void {
+    let released = false;
+    return () =&gt; {
+      if (released) return;                 // gọi hai lần cũng không làm hỏng bộ đếm
+      released = true;
+      const next = this.waiters.shift();
+      if (next) next();                     // trao chỗ trực tiếp cho bên đang chờ
+      else this.available++;
+    };
+  }
+}
+
+// Sử dụng: luôn nhả trong finally, kể cả khi lỗi
+const release = await documentSlots.acquire();
+try {
+  await processDocument(job);
+} finally {
+  release();
+}</code></pre>
+      <p>Trong Java hay Go, cùng logic này cần lệnh nguyên tử của CPU hoặc mutex của hệ điều hành, vì hai thread có thể cùng kiểm tra <code>available &gt; 0</code> tại cùng một thời điểm. Trong Node.js, mô hình event loop đảm bảo điều đó miễn phí, nhưng chỉ trong phạm vi một process.</p>
+      <aside class="callout" data-kind="principle">
+        <p><b>Đặt đồng bộ ở nơi sở hữu trạng thái chung.</b> Một lock trong bộ nhớ chỉ bảo vệ được những gì nằm trong process giữ lock. Hạn mức tài liệu nằm trong PostgreSQL và được đọc ghi bởi mọi instance API. EAP dự định chạy hai instance (Chương 1.3). Vì vậy, một mutex trong process không sửa được race ở trên: hai upload đến hai instance khác nhau sẽ cùng đi qua.
+          Nơi đúng để đồng bộ là database, bằng một câu lệnh có điều kiện mà database thực hiện nguyên tử (Ví dụ 2). Chi tiết vì sao nó đúng thuộc về isolation level và khóa hàng, chủ đề của Chương 2.9.
+          <br><b>Ngoại lệ:</b> trạng thái thật sự chỉ thuộc về một process, như cache trong bộ nhớ hay số việc xử lý đồng thời trên chính máy đó, thì lock trong process là đúng chỗ. Semaphore 2 việc của EAP giới hạn tài nguyên <em>của từng process</em>, nên nó đúng là nên nằm trong process.</p>
+      </aside>
+      <p>Một dạng tranh chấp nhẹ hơn cũng hay gặp với trạng thái trong process: nhiều request cùng thấy cache trống và cùng đi lấy dữ liệu. Ví dụ, token truy cập tới nhà cung cấp LLM hết hạn, và 50 request đang chờ cùng gọi API cấp token. Kết quả không sai, nhưng phí 49 lời gọi, có thể bị nhà cung cấp chặn vì gọi dồn dập. Cách sửa là cache chính <em>Promise</em> đang chạy, để các request sau chờ cùng một lần gọi:</p>
+      <pre><code>let tokenPromise: Promise&lt;Token&gt; | null = null;
+
+async function getToken(): Promise&lt;Token&gt; {
+  if (tokenPromise) {
+    const t = await tokenPromise;
+    if (t.expiresAt &gt; Date.now() + 60_000) return t;   // còn hạn ít nhất 1 phút
+  }
+  tokenPromise = fetchNewToken().catch((err) =&gt; { tokenPromise = null; throw err; });  // lỗi thì lần sau thử lại
+  return tokenPromise;
+}</code></pre>
+      <p>Hàm không có <code>await</code> nào giữa chỗ kiểm tra <code>tokenPromise</code> sau cùng và chỗ gán, nên chỉ một lời gọi được tạo ra.</p>
+
+      <h4>Deadlock</h4>
+      <aside class="callout" data-kind="term" data-term="Deadlock" data-vi="Bế tắc">
+        <p><strong>Bế tắc (Deadlock)</strong> — tình trạng một nhóm bên tham gia (thread, request, transaction) mà mỗi bên đang giữ một tài nguyên và chờ một tài nguyên do bên khác trong nhóm giữ. Không bên nào tiến được, và nếu không có gì can thiệp, chúng chờ mãi.</p>
+      </aside>
+      <p>Coffman và cộng sự (1971) chỉ ra deadlock chỉ xảy ra khi có đủ <b>bốn điều kiện</b> cùng lúc:</p>
+      <ol>
+        <li><b>Loại trừ lẫn nhau:</b> tài nguyên chỉ một bên dùng được tại một thời điểm.</li>
+        <li><b>Giữ và chờ:</b> một bên giữ tài nguyên này trong khi chờ tài nguyên khác.</li>
+        <li><b>Không thu hồi được:</b> không ai lấy được tài nguyên khỏi bên đang giữ.</li>
+        <li><b>Chờ vòng tròn:</b> A chờ B, B chờ A, hoặc một vòng dài hơn.</li>
+      </ol>
+      <p>Phá một điều kiện là ngăn được deadlock. Các cách thực tế:</p>
+      <ul>
+        <li>Luôn lấy nhiều khóa theo cùng một thứ tự toàn cục, để phá điều kiện 4.</li>
+        <li>Không giữ tài nguyên trong khi chờ tài nguyên khác, để phá điều kiện 2.</li>
+        <li>Đặt thời gian chờ tối đa, để biến chờ mãi thành lỗi có thể xử lý. Cách này không ngăn deadlock mà phá điều kiện 3 sau một khoảng thời gian.</li>
+      </ul>
+      <p>Trong một backend Node.js, deadlock ít khi đến từ mutex mà thường đến từ những tài nguyên có giới hạn:</p>
+      <ul>
+        <li><b>Semaphore lồng nhau.</b> <code>processDocument</code> giữ một chỗ trong <code>documentSlots</code>, rồi gọi <code>reindexKnowledgeBase</code>, hàm này cũng xin một chỗ. Với 2 chỗ và 2 tài liệu đang xử lý, cả hai giữ một chỗ và chờ chỗ thứ hai. Không lỗi, không dùng CPU, chỉ đứng yên, trong khi hàng đợi đầy dần và người dùng nhận 503 (Câu 7).</li>
+        <li><b>Pool kết nối.</b> Một handler đang mở transaction, tức đang giữ một kết nối, rồi gọi một hàm khác tự mượn thêm kết nối từ pool. Với pool 10 kết nối và 10 request như vậy cùng lúc, cả 10 giữ một và chờ thêm một. Cấu hình <code>connectionTimeoutMillis: 5_000</code> ở Chương 1.8 biến tình trạng chờ mãi thành lỗi sau 5 giây. Đây là thời gian chờ đóng vai trò phá deadlock.</li>
+      </ul>
+      <p>Bản thân database cũng có deadlock giữa các transaction khóa hàng theo thứ tự ngược nhau. PostgreSQL tự phát hiện và hủy một transaction. Đó là chủ đề của Chương 2.9.</p>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 Promise, async/await và các lỗi thường gặp</h3>
+      <p><b>Promise</b> là một đối tượng đại diện cho kết quả sẽ có trong tương lai. Nó ở một trong ba trạng thái: đang chờ (pending), thành công (fulfilled) hoặc thất bại (rejected). Hàm <code>async</code> luôn trả về Promise. <code>await</code> tạm dừng <em>hàm</em> chứ không tạm dừng <em>thread</em>: phần còn lại của hàm được xếp vào hàng microtask khi Promise có kết quả, còn thread đi làm việc khác.</p>
+      <p>Cú pháp gọn này dễ làm quên rằng mỗi Promise là một việc đang chạy, có thể thất bại, và cần ai đó chịu trách nhiệm. Phần lớn lỗi bất đồng bộ là lỗi về <b>quyền sở hữu việc đang chạy</b>:</p>
+      <table>
+        <thead><tr><th style="width:24%">Lỗi</th><th>Code sai</th><th>Hậu quả</th><th style="width:28%">Sửa</th></tr></thead>
+        <tbody>
+          <tr><td>Quên <code>await</code> (floating promise)</td><td><code>auditLog.write(entry);</code></td><td>Phản hồi trả về trước khi ghi xong; lỗi ghi thành unhandled rejection; mất bản ghi khi process tắt</td><td><code>await</code>. Nếu cố ý chạy nền, ghi rõ và tự bắt lỗi: <code>void p.catch(logError)</code>. Bật luật lint <code>no-floating-promises</code></td></tr>
+          <tr><td><code>forEach</code> với hàm async</td><td><code>items.forEach(async (x) =&gt; { await send(x); });</code></td><td><code>forEach</code> bỏ qua Promise trả về: hàm bao ngoài kết thúc ngay, báo “xong” khi chưa xong; lỗi không ai bắt</td><td><code>for...of</code> với <code>await</code> (tuần tự), hoặc <code>map</code> + <code>Promise.all</code> có giới hạn (đồng thời). Chọn có chủ đích</td></tr>
+          <tr><td><code>Promise.all</code> không giới hạn</td><td><code>await Promise.all(users.map(sendEmail))</code> với 20.000 phần tử</td><td>20.000 việc đồng thời: cạn pool database, bị nhà cung cấp trả 429, tốn bộ nhớ (Ví dụ 3)</td><td>Giới hạn mức đồng thời bằng semaphore hoặc thư viện như <code>p-limit</code>; xử lý theo lô</td></tr>
+          <tr><td><code>await</code> tuần tự cho việc độc lập</td><td><code>const kb = await getKb(); const usage = await getUsage();</code></td><td>Độ trễ cộng dồn, dù hai truy vấn không phụ thuộc nhau</td><td><code>const [kb, usage] = await Promise.all([getKb(), getUsage()]);</code></td></tr>
+          <tr><td>Nghĩ <code>Promise.all</code> hủy việc khác khi một việc lỗi</td><td><code>await Promise.all([a(), b(), c()])</code></td><td><code>Promise.all</code> thất bại ngay khi một việc lỗi, nhưng các việc còn lại <em>vẫn chạy tiếp</em>, không ai chờ và không ai nhận kết quả</td><td>Cần kết quả của tất cả: <code>Promise.allSettled</code>. Cần hủy: truyền <code>AbortSignal</code> và gọi <code>abort()</code></td></tr>
+          <tr><td><code>return</code> không <code>await</code> trong <code>try</code></td><td><code>try { return fetchDoc(id); } catch (e) { return fallback; }</code></td><td>Promise bị reject <em>sau khi</em> rời khối <code>try</code>, nên <code>catch</code> không bao giờ chạy</td><td><code>return await fetchDoc(id);</code> khi muốn bắt lỗi tại chỗ</td></tr>
+          <tr><td>Không có thời hạn</td><td><code>await fetch(url)</code> tới dịch vụ có thể treo</td><td>Request treo mãi, giữ socket, slot semaphore, có khi cả kết nối database</td><td><code>fetch(url, { signal: AbortSignal.timeout(10_000) })</code>; mọi lời gọi ra ngoài đều có hạn (Chương 5.15)</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Promise bị reject mà không ai xử lý.</b> Từ Node.js 15, chế độ mặc định của <code>--unhandled-rejections</code> là <code>throw</code>: một Promise bị reject mà không có handler sẽ được ném ra như một uncaught exception, và process kết thúc. Đây là hành vi đúng, vì một lỗi không ai xử lý là lỗi lập trình (Chương 1.8). Nhưng nó biến một floating promise vô hại trong test thành sự cố làm sập cả API khi gặp lỗi mạng hiếm gặp trên production.</p>
+      </aside>
+      <aside class="callout" data-kind="principle">
+        <p><b>Mỗi việc bất đồng bộ được khởi tạo phải có chủ: ai đó chờ nó, nhận lỗi của nó, và giới hạn nó.</b> “Chờ” nghĩa là có <code>await</code> hoặc được gom vào một nhóm có người chờ. “Nhận lỗi” nghĩa là lỗi đi tới một nơi xử lý có chủ đích. “Giới hạn” nghĩa là có trần về số lượng và thời gian.
+          <br><b>Ngoại lệ:</b> việc chạy nền có chủ đích, như ghi một chỉ số không quan trọng, được phép không ai chờ, nhưng phải tự bắt lỗi và được ghi rõ là cố ý trong code.</p>
+      </aside>
+    </div>
+
+    <!-- 3.7 -->
+    <div class="concept">
+      <h3>3.7 Backpressure, worker thread và child process</h3>
+      <p>Mọi đường ống dữ liệu đều có một bên sản xuất và một bên tiêu thụ: database trả hàng nghìn dòng, nén gzip, ghi ra đĩa; nhà cung cấp LLM sinh token, client di động trên mạng 3G nhận token. Khi bên sản xuất nhanh hơn bên tiêu thụ, phần chênh lệch phải nằm ở đâu đó, và chỗ đó thường là bộ nhớ.</p>
+      <aside class="callout" data-kind="term" data-term="Backpressure" data-vi="Áp lực ngược">
+        <p><strong>Áp lực ngược (Backpressure)</strong> — cơ chế để bên tiêu thụ chậm báo ngược lên bên sản xuất rằng nó cần chậm lại, để dữ liệu chờ xử lý không tích tụ vô hạn. Không có backpressure, bộ đệm giữa hai bên phình theo chênh lệch tốc độ, cho tới khi hết bộ nhớ.</p>
+      </aside>
+      <h4>Backpressure trong stream của Node.js</h4>
+      <p>Stream của Node.js có sẵn cơ chế này. Mỗi stream ghi có một ngưỡng <code>highWaterMark</code>. Từ Node.js 22, ngưỡng mặc định cho stream byte là 64 KiB, trừ trên Windows là 16 KiB. Khi bộ đệm nội bộ vượt ngưỡng, <code>write()</code> trả về <code>false</code>: bên ghi nên dừng lại và chờ sự kiện <code>'drain'</code>. Code gọi <code>write()</code> trong vòng lặp mà bỏ qua giá trị trả về thì bộ đệm vẫn nhận, và vẫn phình.</p>
+      <p>Cách an toàn là để <code>pipeline()</code> nối các stream. Nó tự dừng bên đọc khi bên ghi chưa theo kịp, tự hủy mọi stream khi một bước lỗi, và trả về một Promise. Ví dụ là job xuất lịch sử hội thoại của một tenant (Chương 1.7 thiết kế nó dưới dạng <code>202</code> kèm job; ở v0.1 job chạy trong process API):</p>
+      <pre><code>// api/src/exports/export-messages.ts
+import { pipeline } from "node:stream/promises";
+import { createGzip } from "node:zlib";
+import { createWriteStream } from "node:fs";
+import QueryStream from "pg-query-stream";
+
+export async function exportMessages(tenantId: string, outPath: string, signal: AbortSignal) {
+  const client = await pool.connect();                       // giữ một kết nối trong suốt job: đã tính vào ngân sách pool
+  try {
+    const rows = client.query(new QueryStream(
+      `SELECT id, conversation_id, role, content, created_at
+         FROM messages WHERE tenant_id = $1 ORDER BY created_at, id`,
+      [tenantId], { batchSize: 500 }));                     // cursor: mỗi lần chỉ lấy 500 dòng
+    await pipeline(rows, toNdjsonLines(), createGzip(), createWriteStream(outPath), { signal });
+  } finally {
+    client.release();
+  }
+}</code></pre>
+      <p>Đĩa chậm thì gzip phải chờ, gzip chờ thì việc chuyển thành dòng JSON dừng, và cursor không lấy lô tiếp theo. Bộ nhớ của job giữ ở mức vài lô, dù tenant có 5 triệu tin nhắn. Bản không có backpressure, tức <code>SELECT</code> toàn bộ rồi <code>JSON.stringify</code>, cần bộ nhớ tỉ lệ với dữ liệu, và còn chặn event loop trong lúc stringify. Cái giá của bản stream là giữ một kết nối database suốt thời gian xuất. Vì vậy job xuất cần một chỗ riêng trong ngân sách pool, và về lâu dài nên chạy ở worker riêng (Chương 4.13).</p>
+      <aside class="callout" data-kind="principle">
+        <p><b>Mọi hàng đợi đều phải có giới hạn, và phải có hành vi rõ ràng khi đầy.</b> Bộ đệm của stream, hàng chờ của semaphore, danh sách việc chờ gửi email đều là hàng đợi. Khi đầy, chỉ có ba lựa chọn: chặn bên gửi (backpressure), từ chối việc mới (trả 503 hoặc 429), hoặc bỏ việc cũ. Không chọn tức là đã chọn lựa chọn thứ tư: tràn bộ nhớ.
+          <br><b>Ngoại lệ:</b> hàng đợi bền vững trên đĩa (Chương 4.12) chịu được tồn đọng lớn hơn nhiều so với bộ nhớ, nhưng vẫn cần giám sát độ dài và thời gian chờ.</p>
+      </aside>
+      <h4>Chạy việc nặng CPU ở đâu?</h4>
+      <p>Khi một việc thật sự cần nhiều CPU, như phân tích PDF, ta không làm nó nhẹ đi được, chỉ có thể chuyển nó ra khỏi thread chính. Node.js có các lựa chọn sau.</p>
+      <aside class="callout" data-kind="term" data-term="Worker Threads" data-vi="Luồng worker">
+        <p><strong>Luồng worker (Worker Threads)</strong> — các thread chạy JavaScript trong cùng một process Node.js. Mỗi worker có event loop và heap V8 riêng. Worker và thread chính không dùng chung đối tượng JavaScript, mà gửi thông điệp cho nhau. Thông điệp được sao chép, hoặc được <em>chuyển</em> quyền sở hữu với <code>ArrayBuffer</code> để khỏi sao chép. Muốn dùng chung bộ nhớ thật sự thì phải dùng <code>SharedArrayBuffer</code> tường minh.</p>
+      </aside>
+      <table>
+        <thead><tr><th style="width:17%">Lựa chọn</th><th>Cách hoạt động</th><th>Cô lập lỗi</th><th style="width:26%">Phù hợp khi</th></tr></thead>
+        <tbody>
+          <tr><td>Chia nhỏ và nhường</td><td>Xử lý từng phần, giữa các phần gọi <code>await new Promise(r =&gt; setImmediate(r))</code> để event loop xử lý I/O</td><td>Không</td><td>Việc sửa được code, mỗi phần ngắn, tổng CPU không lớn. Không dùng được với thư viện xử lý một mạch</td></tr>
+          <tr><td>Worker thread</td><td>Pool worker trong cùng process. Thread chính gửi việc, nhận kết quả</td><td>Trung bình: lỗi JavaScript và vượt <code>resourceLimits</code> chỉ làm chết worker; lỗi native nghiêm trọng vẫn làm chết cả process</td><td>Việc JavaScript nặng CPU, cần dùng thêm nhân, kết quả nhỏ</td></tr>
+          <tr><td>Child process</td><td>Process riêng (<code>child_process.fork</code>/<code>spawn</code>), giao tiếp qua IPC hoặc stdin/stdout</td><td>Cao: bộ nhớ riêng, PID riêng</td><td>Gọi công cụ ngoài (ví dụ <code>pdftotext</code>), thư viện native kém ổn định, mã ngôn ngữ khác</td></tr>
+          <tr><td>Nhiều process phục vụ HTTP</td><td><code>cluster</code> hoặc nhiều instance sau Nginx</td><td>Cao</td><td>Dùng hết các nhân cho việc phục vụ request. Không giải quyết việc một request bị chặn</td></tr>
+          <tr><td>Service worker riêng</td><td>Process hoặc máy riêng, nhận việc qua hàng đợi bền vững</td><td>Cao nhất; sống sót qua deploy của API</td><td>Việc dài, cần thử lại, cần mở rộng độc lập (Chương 4.13)</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="practice">
+        <p><b>Dùng pool worker có kích thước cố định, không tạo worker mới cho mỗi việc.</b> Mỗi worker là một V8 isolate riêng, khởi động mất hàng chục mili giây và vài MB bộ nhớ. Kích thước pool nên tính theo số nhân <em>dành riêng</em> cho loại việc đó, không phải tổng số nhân của máy, vì thread chính, PostgreSQL và hệ điều hành cũng cần CPU. Đặt <code>resourceLimits</code> để một đầu vào bất thường chỉ làm chết worker, không làm chết API. Thư viện như Piscina cung cấp sẵn pool, hàng đợi có giới hạn và hủy việc qua <code>AbortSignal</code>.</p>
+      </aside>
+      <aside class="callout" data-kind="context">
+        <p><b>Bộ nhớ chung mang lại toàn bộ vấn đề của nhiều thread.</b> Với <code>SharedArrayBuffer</code>, hai thread JavaScript có thể cùng đọc ghi một vùng nhớ, và mọi race condition ở mức câu lệnh quay trở lại. Khi đó cần các thao tác nguyên tử của <code>Atomics</code>. Ứng dụng web hiếm khi cần đến điều này. Gửi thông điệp đơn giản và an toàn hơn, chỉ nên dùng bộ nhớ chung khi số đo cho thấy chi phí sao chép là điểm nghẽn.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 Ba mô hình giữ việc chờ ở ba nơi khác nhau</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  R["40 luồng chat đồng thời<br/>mỗi luồng chờ LLM khoảng 8 giây"]
+  R --> T["Thread-per-request<br/>40 thread hệ điều hành"]
+  R --> E["Event loop<br/>1 thread chạy JavaScript"]
+  R --> V["Thread nhẹ<br/>40 goroutine hoặc virtual thread"]
+  T --> T2["Việc chờ nằm trong thread bị chặn<br/>mỗi thread một stack riêng"]
+  E --> E2["Việc chờ là socket trong epoll<br/>cộng closure trên heap"]
+  V --> V2["Việc chờ là stack nhỏ do runtime giữ<br/>chạy trên vài thread hệ điều hành"]
+  T2 --> T3["Giới hạn: số thread của pool"]
+  E2 --> E3["Giới hạn: thread chính<br/>phải luôn rảnh"]
+  V2 --> V3["Giới hạn: tài nguyên phía sau<br/>như pool kết nối"]
+  classDef lim fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  class T3,E3,V3 lim
+      </pre>
+      <figcaption>Cùng một tải 40 việc chờ đồng thời. Ba mô hình khác nhau ở chỗ giữ trạng thái của việc đang chờ, và vì vậy khác nhau ở giới hạn đầu tiên gặp phải.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Đọc sơ đồ từ trên xuống: tải giống nhau, cách giữ việc chờ khác nhau, nên điểm gãy cũng khác nhau. Với thread-per-request, khi một phụ thuộc chậm đi, các thread hết trước. Với event loop, một đoạn code nặng làm mọi thứ chờ. Với thread nhẹ, chi phí chờ gần như biến mất, và giới hạn dời xuống tài nguyên phía sau. Không có cột nào không có giới hạn. Mỗi mô hình chỉ chọn trước sẽ gãy ở đâu.</p>
+
+    <h3>4.2 Một vòng của event loop Node.js</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  TM["timers<br/>setTimeout, setInterval tới hạn"] --> PC["pending callbacks"]
+  PC --> IP["idle, prepare<br/>nội bộ"]
+  IP --> PO["poll<br/>chờ trong epoll_wait, chạy callback I/O"]
+  PO --> CH["check<br/>setImmediate"]
+  CH --> CL["close callbacks"]
+  CL --> TM
+  MQ["Sau MỖI callback ở mọi pha<br/>1. hàng process.nextTick<br/>2. hàng microtask của Promise"]
+  PO -.- MQ
+  classDef mq fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  class MQ mq
+      </pre>
+      <figcaption>Các pha theo tài liệu của Node.js. Hàng microtask không phải một pha: nó được xử lý hết sau mỗi callback, trước khi event loop đi tiếp.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Event loop chỉ ngủ ở pha poll, và chỉ khi không còn việc nào trong mọi hàng. Mọi callback và mọi đoạn code sau <code>await</code> đều chạy trên cùng một thread, nối tiếp nhau. Vì vậy một callback chạy 7 giây làm cả vòng lặp đứng 7 giây. Một chuỗi microtask tự sinh ra microtask mới cũng làm event loop không bao giờ tới pha poll: I/O bị “bỏ đói” dù không có callback nào chạy lâu.</p>
+
+    <h3>4.3 Phân tích PDF trên thread chính và trong worker</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  participant L as Nhà cung cấp LLM
+  participant M as Thread chính
+  participant W as Worker phân tích PDF
+  participant U as Người dùng chat
+  Note over M: Trước khi sửa
+  M->>M: phân tích PDF 300 trang, chạy liền 7 giây
+  L->>M: token tới socket
+  Note over M,U: callback của token phải chờ, chat đứng 7 giây
+  M-->>U: gửi dồn nhiều token cùng lúc
+  Note over M,W: Sau khi sửa
+  M->>W: gửi đường dẫn file
+  L->>M: token tới socket
+  M-->>U: gửi token ngay, trễ vài ms
+  W-->>M: trả văn bản đã trích
+  Note over M: chia đoạn, gọi embedding
+      </pre>
+      <figcaption>Cùng một công việc phân tích PDF. Trước khi sửa, nó chiếm thread phục vụ mọi người dùng. Sau khi sửa, nó chiếm một thread khác, và thread chính chỉ nhận kết quả.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Tổng thời gian phân tích PDF gần như không đổi, và tài liệu vẫn cần chừng ấy giây để xử lý xong. Điều thay đổi là <em>ai phải chờ</em>. Trước khi sửa, mọi người dùng trả giá cho tài liệu của một người. Sau khi sửa, chỉ người tải tài liệu chờ tài liệu của mình. Đây là ý nghĩa thực tế của việc cô lập tải nặng.</p>
+
+    <h3>4.4 Race condition của hạn mức tài liệu</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  participant A as Upload A
+  participant B as Upload B
+  participant DB as PostgreSQL
+  A->>DB: đếm tài liệu của tenant
+  DB-->>A: 99
+  B->>DB: đếm tài liệu của tenant
+  DB-->>B: 99
+  Note over A,B: cả hai thấy còn chỗ, cùng xử lý vài chục giây
+  A->>DB: INSERT tài liệu
+  B->>DB: INSERT tài liệu
+  Note over DB: 101 tài liệu, vượt hạn mức 100
+      </pre>
+      <figcaption>Hai request không chạy song song ở câu lệnh nào, vì chỉ có một thread JavaScript. Chúng chỉ xen kẽ tại các điểm <code>await</code>, và như vậy là đủ để sai.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Mỗi bước riêng lẻ đều đúng. Cái sai nằm ở khoảng trống giữa bước đọc và bước ghi: quyết định “còn chỗ” dựa trên một giá trị đã lỗi thời lúc được dùng. Muốn đúng, phép kiểm tra và phép ghi phải trở thành một thao tác nguyên tử, ở nơi giữ trạng thái chung là database (Ví dụ 2).</p>
+
+    <h3>4.5 Backpressure trong job xuất dữ liệu</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  C["Cursor PostgreSQL<br/>mỗi lần 500 dòng"] --> J["Chuyển thành<br/>dòng JSON"]
+  J --> G["Nén gzip"]
+  G --> F["Ghi file<br/>trên đĩa"]
+  F -.-> G
+  G -.-> J
+  J -.-> C
+      </pre>
+      <figcaption>Dữ liệu đi theo mũi tên liền. Tín hiệu “chậm lại” đi ngược theo mũi tên đứt, từ đĩa về tới cursor, nên không bước nào tích tụ quá vài lô dữ liệu.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Tốc độ của cả đường ống bằng tốc độ của bước chậm nhất, và backpressure đảm bảo các bước nhanh hơn không chạy vượt lên rồi đổ phần thừa vào bộ nhớ. Bỏ mũi tên đứt đi, cursor sẽ đọc hết 5 triệu dòng vào bộ nhớ trong khi đĩa vẫn đang ghi lô đầu tiên.</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — EAP: trích văn bản PDF làm nghẽn event loop</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> Lời phàn nàn thứ nhất ở phần mở đầu. Máy chủ 2 vCPU, 4 GB RAM chạy Nginx, API Node.js và PostgreSQL. Xử lý tài liệu đã được giới hạn 2 việc đồng thời, mỗi việc gồm trích văn bản, chia đoạn, tạo embedding và lưu (Chương 1.8, 1.9). <code>extractor.extract()</code> là hàm <code>async</code>, bọc một thư viện phân tích PDF viết bằng JavaScript.</p>
+    </aside>
+    <p><b>Bước 1 — Xác nhận thread chính bị chặn.</b> Đội thêm đoạn đo ở mục 3.4 và tái hiện trên staging bằng cách tải lên một sổ tay 300 trang trong lúc chạy một script gửi câu hỏi chat liên tục:</p>
+    <pre><code>{"msg":"runtime","loopDelayP99Ms":11.2,"loopDelayMaxMs":18.4,"eventLoopUtilization":0.21}
+{"msg":"runtime","loopDelayP99Ms":7415.0,"loopDelayMaxMs":7423.1,"eventLoopUtilization":0.99}
+{"msg":"runtime","loopDelayP99Ms":2210.7,"loopDelayMaxMs":2214.0,"eventLoopUtilization":0.97}
+{"msg":"runtime","loopDelayP99Ms":12.0,"loopDelayMaxMs":20.3,"eventLoopUtilization":0.24}</code></pre>
+    <p>(Số liệu minh họa.) Trong lúc xử lý tài liệu, event loop trễ tới 7,4 giây và gần như luôn bận. Profile CPU lấy bằng <code>node --cpu-prof</code> cho thấy khoảng 90% thời gian nằm trong các hàm của thư viện PDF. Ba quan sát cùng chỉ về một hướng: request chậm dù database nhanh, một nhân CPU bão hòa, event loop delay khớp đúng thời gian xử lý tài liệu.</p>
+    <p><b>Bước 2 — Vì sao các biện pháp đã có không giúp được.</b></p>
+    <ul>
+      <li><b>Semaphore 2 việc của Chương 1.9</b> giới hạn bộ nhớ, không giới hạn thời gian chiếm thread chính. Chỉ một tài liệu đã đủ chặn mọi thứ.</li>
+      <li><b>Hàm <code>extract</code> là <code>async</code></b> nhưng thư viện xử lý từng trang bằng code đồng bộ. Giữa các trang có <code>await</code>, nhưng chỉ nhường cho microtask (mục 3.4). Một trang toàn bảng biểu mất tới 2 giây.</li>
+      <li><b>Tăng <code>UV_THREADPOOL_SIZE</code></b> không liên quan, vì code JavaScript không chạy trong thread pool.</li>
+    </ul>
+    <p><b>Bước 3 — Các phương án.</b></p>
+    <table>
+      <thead><tr><th style="width:22%">Phương án</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Chia nhỏ và nhường</td><td>Không sửa được code bên trong thư viện. Kể cả sửa được, tổng CPU vẫn tranh với thread chính, chỉ đổi một lần đứng 7 giây thành nhiều lần đứng ngắn</td></tr>
+        <tr><td>Pool worker thread</td><td>Thư viện chạy nguyên vẹn trong worker. Thread chính chỉ nhận văn bản. Ít thay đổi code nhất</td></tr>
+        <tr><td>Child process gọi <code>pdftotext</code></td><td>Cô lập tốt hơn, nhưng thêm phụ thuộc hệ thống, và chất lượng trích văn bản khác với thư viện đang dùng, nên phải đánh giá lại kết quả tìm kiếm</td></tr>
+        <tr><td>Service worker riêng và hàng đợi bền vững</td><td>Đúng về lâu dài: sống sót qua deploy, mở rộng riêng (Chương 4.13). Nhưng cần hạ tầng mà v0.1 chưa có</td></tr>
+      </tbody>
+    </table>
+    <p>Đội chọn pool worker thread ngay bây giờ, và ghi service worker riêng vào lộ trình.</p>
+    <p><b>Bước 4 — Cài đặt.</b></p>
+    <pre><code>// api/src/documents/pdf-worker.ts — chạy trong worker thread
+import { extractTextFromPdf } from "./pdf-text.js";        // thư viện phân tích PDF, nặng CPU
+export default async function ({ path }: { path: string }): Promise&lt;string&gt; {
+  return extractTextFromPdf(path);                        // chặn thread của worker, không chặn thread chính
+}
+
+// api/src/documents/extractor.ts — chạy ở thread chính
+import Piscina from "piscina";
+
+const pdfPool = new Piscina({
+  filename: new URL("./pdf-worker.js", import.meta.url).href,
+  minThreads: 1,
+  maxThreads: 1,                                // 2 vCPU: một nhân cho PDF, một cho event loop và PostgreSQL
+  maxQueue: 4,                                  // semaphore 2 việc (Chương 1.9) đã giới hạn số việc gửi vào
+  resourceLimits: { maxOldGenerationSizeMb: 512 },   // PDF bất thường chỉ làm chết worker, không chết API
+});
+
+export const extractor = {
+  extract(path: string, signal?: AbortSignal): Promise&lt;string&gt; {
+    return pdfPool.run({ path }, { signal });   // gửi đường dẫn, không gửi nội dung file
+  },
+};</code></pre>
+    <p>Ba quyết định cần giải thích:</p>
+    <ul>
+      <li><b>Một worker, không phải hai.</b> Máy có 2 vCPU dùng chung với PostgreSQL và thread chính. Hai worker phân tích PDF cùng lúc sẽ chiếm cả hai nhân, và thread chính phải tranh CPU với chúng qua bộ lập lịch (Chương 1.9). Với một worker, pha phân tích của hai tài liệu chạy lần lượt, còn pha gọi embedding, vốn là I/O, vẫn chạy song song. Cái giá: thời gian xử lý tài liệu dài hơn khi có nhiều upload. Đội chấp nhận có chủ đích, giống như hàng đợi ở Chương 1.9.</li>
+      <li><b>Gửi đường dẫn, không gửi Buffer.</b> Worker tự đọc file. Thread chính không phải nạp 50 MB vào bộ nhớ rồi sao chép sang worker. Kết quả trả về là văn bản, chỉ vài MB.</li>
+      <li><b><code>resourceLimits</code></b> giới hạn heap của worker. Một PDF dị dạng làm thư viện dùng bộ nhớ quá mức sẽ chỉ làm worker bị dừng, tài liệu được đánh dấu <code>failed</code>, còn API vẫn chạy. Ngân sách 512 MB nằm trong khoảng 1 GB dành cho xử lý tài liệu (Chương 1.9).</li>
+    </ul>
+    <p><b>Bước 5 — Kết quả.</b> Chạy lại kịch bản tái hiện: event loop delay p99 trong lúc xử lý tài liệu giảm từ khoảng 7,4 giây xuống khoảng 30 ms. Thời gian tới token đầu tiên của chat không còn phụ thuộc vào việc có ai đang tải tài liệu. Thời gian xử lý một tài liệu tăng nhẹ do chi phí gửi nhận thông điệp. (Số liệu minh họa.)</p>
+    <p><b>Bài học.</b> <code>async</code> là cú pháp, không phải nơi thực thi. Câu hỏi đúng cho mỗi việc là: nó chạy trên thread nào, và trong lúc nó chạy thì ai phải chờ. Đội thêm cảnh báo khi event loop delay p99 vượt 200 ms trong 1 phút, và quy định mọi thư viện xử lý dữ liệu do người dùng tải lên phải chạy ngoài thread chính.</p>
+
+    <h3>Ví dụ 2 — EAP: hạn mức tài liệu bị vượt</h3>
+    <p><b>Bối cảnh.</b> Lời phàn nàn thứ hai: tenant có gói 100 tài liệu nhưng đang có 102. Đây là nợ kỹ thuật đã ghi nhận ở Chương 1.8: kiểm tra hạn mức ở pha (1), thêm tài liệu ở pha (3), giữa hai pha là vài chục giây xử lý.</p>
+    <p><b>Vì sao test không bắt được.</b> Test gửi từng upload một. Mỗi upload riêng lẻ đều đúng. Để tái hiện, cần test đồng thời:</p>
+    <pre><code>it("không vượt hạn mức khi nhiều upload đồng thời", async () =&gt; {
+  await seedDocuments(tenant, 99);                                   // còn đúng 1 chỗ
+  const results = await Promise.allSettled(
+    Array.from({ length: 5 }, () =&gt; uploadAs(tenantAdmin, smallPdf)));
+  expect(results.filter((r) =&gt; r.status === "fulfilled")).toHaveLength(1);
+  expect(await countDocuments(tenant)).toBe(100);
+});</code></pre>
+    <p>Với code cũ, test này thất bại: cả 5 upload đều thành công.</p>
+    <p><b>Phương án bị loại: mutex trong process.</b> Một mutex theo tenant bao quanh toàn bộ upload sẽ sửa được trên một instance. Nhưng nó sai khi EAP chạy hai instance, và còn làm mọi upload của cùng tenant chạy tuần tự trong vài chục giây mỗi cái, kể cả khi hạn mức còn rất nhiều.</p>
+    <p><b>Phương án chọn: phép kiểm tra và phép ghi thành một câu lệnh nguyên tử ở database.</b> EAP thêm bảng <code>tenant_usage</code> giữ số tài liệu đã dùng. Pha (3) tăng bộ đếm <em>có điều kiện</em>, trong cùng transaction với lệnh thêm tài liệu:</p>
+    <pre><code>// api/src/billing/usage.repository.ts
+async tryIncrementDocuments(tx: Tx, tenantId: string, max: number): Promise&lt;boolean&gt; {
+  const r = await tx.query(
+    `UPDATE tenant_usage
+        SET documents_used = documents_used + 1
+      WHERE tenant_id = $1 AND documents_used &lt; $2`,
+    [tenantId, max]);
+  return r.rowCount === 1;                       // 0 dòng: đã hết hạn mức
+}
+
+// api/src/documents/document.service.ts — pha (3)
+return withTransaction(async (tx) =&gt; {
+  if (!(await this.usage.tryIncrementDocuments(tx, actor.tenantId, actor.plan.maxDocuments))) {
+    throw new AppError("quota-exceeded", 429, "Đã hết hạn mức tài liệu.");
+  }
+  const doc = await this.docs.insert(tx, { /* ... */ });
+  await this.chunks.insertMany(tx, actor.tenantId, doc.id, chunks, vectors);
+  return doc;
+});</code></pre>
+    <p>Điều kiện <code>documents_used &lt; $2</code> và phép cộng nằm trong một câu lệnh <code>UPDATE</code>. Hai transaction cùng cập nhật một hàng sẽ được PostgreSQL xếp hàng: transaction sau chờ transaction trước kết thúc, rồi đánh giá lại điều kiện trên giá trị mới. Vì sao điều này đúng ở mức isolation mặc định, và khi nào nó không đủ, là nội dung của Chương 2.9. Xóa tài liệu thì giảm bộ đếm trong cùng transaction với lệnh xóa.</p>
+    <p><b>Còn giữ kiểm tra ở pha (1) không?</b> Có, nhưng chỉ để báo lỗi sớm: người dùng đã hết hạn mức được báo ngay, không phải chờ xử lý tài liệu xong mới biết. Kiểm tra ở pha (1) là gợi ý, kiểm tra ở pha (3) là quyết định. Khi hai upload cùng qua pha (1) mà chỉ còn một chỗ, upload thua cuộc đã tốn công xử lý, và file của nó thành file mồ côi, được job dọn dẹp xử lý (Chương 1.8). Đây là cái giá được chấp nhận, vì tình huống này hiếm.</p>
+    <aside class="callout" data-kind="opinion">
+      <p>Có một thiết kế khác: “giữ chỗ” hạn mức ngay ở pha (1), rồi trả lại nếu xử lý thất bại. Cách này không lãng phí công xử lý, nhưng nếu process chết giữa chừng (Chương 1.9), chỗ đã giữ không bao giờ được trả, và cần thêm một job đối soát. Với tần suất tranh chấp thấp như EAP, tôi chọn kiểm tra ở cuối vì ít trạng thái phải phục hồi hơn. Một hệ thống bán vé, nơi tranh chấp là chuyện thường và công xử lý đắt, có thể chọn giữ chỗ.</p>
+    </aside>
+
+    <h3>Ví dụ 3 — E-commerce: gửi lại 20.000 email xác nhận</h3>
+    <p><b>Bối cảnh.</b> Nhà cung cấp email của một cửa hàng trực tuyến gặp sự cố hai giờ trong đợt khuyến mãi. Khoảng 20.000 đơn hàng chưa được gửi email xác nhận. Một kỹ sư viết script gửi lại.</p>
+    <p><b>Phiên bản 1:</b></p>
+    <pre><code>orders.forEach(async (o) =&gt; { await sendConfirmation(o); });
+console.log("Đã gửi xong");</code></pre>
+    <p>Script in “Đã gửi xong” sau vài mili giây rồi thoát, trong khi gần như chưa có email nào được gửi. <code>forEach</code> không chờ Promise. Script kết thúc vì không còn gì giữ nó lại, tùy thời điểm các kết nối đang mở được đóng.</p>
+    <p><b>Phiên bản 2:</b></p>
+    <pre><code>await Promise.all(orders.map((o) =&gt; sendConfirmation(o)));</code></pre>
+    <p>20.000 lời gọi được khởi tạo cùng lúc. Mỗi lời gọi đọc chi tiết đơn hàng từ database trước khi gửi:</p>
+    <ul>
+      <li>Pool 10 kết nối bị cạn. Hàng nghìn truy vấn chờ quá thời hạn của pool và thất bại.</li>
+      <li>Nhà cung cấp email, vốn giới hạn 100 email mỗi giây, trả <code>429</code> cho phần lớn yêu cầu.</li>
+      <li><code>Promise.all</code> thất bại ngay ở lỗi đầu tiên, script báo lỗi. Nhưng các lời gọi còn lại vẫn tiếp tục chạy. Không ai biết đơn nào đã được gửi, đơn nào chưa.</li>
+    </ul>
+    <p><b>Phiên bản đúng.</b> Mức đồng thời được tính từ định luật Little: nhà cung cấp cho 100 email mỗi giây, mỗi lời gọi mất khoảng 200 ms. Như vậy khoảng 100 × 0,2 = <b>20</b> lời gọi đang diễn ra là đủ để đạt trần mà không vượt.</p>
+    <pre><code>import pLimit from "p-limit";
+
+const limit = pLimit(20);
+const pending = await orderRepo.findConfirmationNotSent({ since: outageStart });  // chỉ đơn chưa gửi
+const results = await Promise.allSettled(pending.map((o) =&gt; limit(async () =&gt; {
+  await sendConfirmation(o, { idempotencyKey: `order-confirmation:${o.id}` });
+  await orderRepo.markConfirmationSent(o.id);       // ghi lại từng đơn: chạy lại script là an toàn
+})));
+const failed = results.filter((r) =&gt; r.status === "rejected").length;
+logger.info({ total: pending.length, failed }, "resend finished");</code></pre>
+    <p>Ba thay đổi, mỗi cái trả lời một câu hỏi về quyền sở hữu việc bất đồng bộ (mục 3.6):</p>
+    <ul>
+      <li><b>Ai giới hạn?</b> <code>p-limit</code> giữ tối đa 20 việc đang chạy.</li>
+      <li><b>Ai nhận lỗi?</b> <code>allSettled</code> chờ mọi việc kết thúc, và đếm lỗi.</li>
+      <li><b>Làm lại có an toàn không?</b> Trạng thái được ghi theo từng đơn, kèm khóa idempotency gửi cho nhà cung cấp (Chương 1.7). Script có thể chạy lại cho tới khi <code>failed</code> bằng 0.</li>
+    </ul>
+    <p>Với danh sách lớn hơn nhiều, ví dụ vài triệu phần tử, việc tạo sẵn hàng triệu Promise cũng tốn bộ nhớ. Khi đó nên đọc theo lô từ database và xử lý từng lô, tức áp dụng backpressure (mục 3.7).</p>
+
+    <h3>Ví dụ 4 — Hệ thống xác thực: cạn thread khi nhà cung cấp danh tính chậm</h3>
+    <p><b>Bối cảnh.</b> Một dịch vụ xác thực viết bằng Java chạy trên Tomcat (thread-per-request, tối đa 200 thread). Mỗi request gọi endpoint kiểm tra token của một nhà cung cấp danh tính bên ngoài, bình thường mất 80 ms. Tải là 400 request mỗi giây, tức khoảng 400 × 0,08 = 32 thread bận cùng lúc.</p>
+    <p><b>Sự cố.</b> Nhà cung cấp danh tính chậm lại, mỗi lời gọi mất 3 giây. Để giữ 400 request mỗi giây cần 400 × 3 = 1.200 thread, trong khi chỉ có 200. Năng lực tối đa còn 200 / 3 ≈ 66 request mỗi giây. Request mới xếp hàng chờ thread, kể cả request tới <code>/health</code>. Load balancer đánh dấu dịch vụ chết, và mọi dịch vụ phụ thuộc vào xác thực cùng lỗi theo. Đây là lỗi dây chuyền (Chương 1.1). CPU suốt thời gian đó chỉ ở mức 15%.</p>
+    <p><b>Đề xuất: chuyển sang virtual thread của JDK 21.</b> Với Spring Boot 3.2 trở lên, chỉ cần bật một thuộc tính cấu hình. Request đang chờ không còn chiếm thread hệ điều hành, nên 1.200 request chờ là chuyện bình thường. Đề xuất này giải quyết được việc cạn thread, nhưng đội phát hiện thêm ba điều khi thử:</p>
+    <ul>
+      <li><b>Pinning.</b> Code cache khóa công khai của nhà cung cấp dùng <code>synchronized</code> bao quanh lời gọi HTTP. Trên JDK 21, virtual thread chờ I/O bên trong <code>synchronized</code> bị ghim vào carrier thread. Khi các carrier đều bị ghim, hệ thống lại cạn như cũ. Cách sửa: đổi sang <code>ReentrantLock</code>, hoặc nâng lên JDK 24 trở lên (JEP 491).</li>
+      <li><b>Giới hạn chuyển xuống dưới.</b> 1.200 request đang chờ nghĩa là 1.200 lời gọi đồng thời tới nhà cung cấp đang quá tải, khiến nó càng chậm hơn. Thêm vào đó, pool database 20 kết nối giờ thành điểm nghẽn mới.</li>
+      <li><b>Việc chậm vẫn chậm.</b> Người dùng vẫn chờ 3 giây cho mỗi lần đăng nhập.</li>
+    </ul>
+    <p><b>Sửa đầy đủ:</b></p>
+    <ul>
+      <li>Thời hạn 500 ms cho lời gọi tới nhà cung cấp danh tính.</li>
+      <li>Kiểm tra chữ ký token tại chỗ bằng khóa công khai đã cache, thay vì gọi kiểm tra mỗi request khi giao thức cho phép (Chương 6.9).</li>
+      <li>Giới hạn số lời gọi đồng thời tới nhà cung cấp, và ngắt mạch khi nhà cung cấp lỗi liên tục (Chương 5.15).</li>
+      <li>Virtual thread được giữ lại, vì nó làm hệ thống chịu đựng tốt hơn khi có việc chờ, nhưng không còn được coi là lời giải.</li>
+    </ul>
+    <p><b>Bài học.</b> Đổi mô hình concurrency thay đổi chỗ việc chờ được giữ (Sơ đồ 4.1), không thay đổi thời gian chờ. Thời hạn và giới hạn đồng thời vẫn cần, trong mọi mô hình.</p>
+
+    <h3>Ví dụ 5 — Floor Map kiosk: hoạt ảnh giật sau vài ngày chạy</h3>
+    <p><b>Bối cảnh.</b> Ứng dụng kiosk là một ứng dụng web chạy toàn màn hình trên trình duyệt, không bao giờ được tải lại trừ khi máy khởi động lại. Sau khoảng năm ngày, thao tác kéo và phóng to bản đồ bắt đầu giật, chạm phản hồi chậm. Sau khoảng chín ngày, tab trình duyệt bị đóng vì hết bộ nhớ, và màn hình trắng cho tới khi watchdog khởi động lại trình duyệt.</p>
+    <p><b>Chẩn đoán.</b> Đội kết nối DevTools từ xa vào một kiosk thử nghiệm, chụp heap snapshot ngay sau khi khởi động, và sau một ngày mô phỏng thao tác của khách. So sánh hai snapshot cho thấy hàng nghìn đối tượng <code>MapView</code> và các nút DOM đã bị gỡ khỏi trang nhưng vẫn nằm trong bộ nhớ. Chuỗi retainer chỉ tới listener <code>resize</code> trên <code>window</code>. Mỗi lần khách mở bản đồ, ứng dụng tạo một <code>MapView</code> mới và đăng ký listener, nhưng khi đóng bản đồ thì không gỡ. Listener giữ <code>MapView</code>, <code>MapView</code> giữ ảnh mặt bằng tầng đã giải mã, cỡ vài MB mỗi ảnh.</p>
+    <p>Heap phình to làm mỗi lần GC phải duyệt nhiều đối tượng hơn và chạy dày hơn. Với hoạt ảnh 60 khung hình mỗi giây, mỗi khung chỉ có khoảng 16,7 ms. Một lần GC dừng 30 ms làm rơi hai khung hình, và người dùng thấy “giật”.</p>
+    <p><b>Sửa.</b> Mỗi <code>MapView</code> đăng ký listener kèm một <code>AbortSignal</code>, và hủy tất cả khi đóng:</p>
+    <pre><code>class MapView {
+  private readonly lifetime = new AbortController();
+  open() {
+    window.addEventListener("resize", this.onResize, { signal: this.lifetime.signal });
+    this.syncTimer = setInterval(this.refreshMarkers, 30_000);
+  }
+  close() {
+    this.lifetime.abort();               // gỡ mọi listener đăng ký với signal này
+    clearInterval(this.syncTimer);
+  }
+}</code></pre>
+    <p>Đội thêm một test tự động mở và đóng bản đồ 500 lần, rồi kiểm tra heap quay về gần mức ban đầu sau GC. Việc khởi động lại trình duyệt hằng đêm được giữ như một lưới an toàn, nhưng không còn là cách giải quyết.</p>
+    <p><b>Bài học.</b> Ứng dụng chạy liên tục nhiều ngày làm lộ những rò rỉ mà ứng dụng web thông thường giấu được, vì người dùng tải lại trang mỗi ngày. Mọi tài nguyên có vòng đời (listener, timer, kết nối) cần một điểm hủy đối xứng với điểm tạo.</p>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Đánh giá mô hình concurrency của EAP sau chương này: <b>một process Node.js với event loop, pool một worker thread cho phân tích PDF, semaphore giới hạn việc xử lý tài liệu, đồng bộ hạn mức bằng câu lệnh nguyên tử ở PostgreSQL</b>.</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Hàng chục, thậm chí hàng trăm luồng chat đang chờ LLM chỉ tốn socket và closure, không tốn thread.</li>
+          <li>Không có race condition ở mức câu lệnh bên trong process; trạng thái trong bộ nhớ chỉ đổi tại điểm <code>await</code>.</li>
+          <li>Việc nặng CPU đã được cô lập: tải tài liệu không còn làm chậm chat.</li>
+          <li>Hạn mức đúng kể cả khi chạy nhiều instance, vì được đồng bộ ở database.</li>
+          <li>Có số đo trực tiếp về sức khỏe runtime: event loop delay, ELU, heap.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Kỷ luật phải duy trì liên tục: một thư viện mới chạy nặng trên thread chính là đủ quay lại sự cố cũ.</li>
+          <li>Race tại <code>await</code> khó thấy khi đọc code, và test tuần tự không bắt được.</li>
+          <li>Một process chỉ dùng hiệu quả một nhân cho việc phục vụ request; muốn hơn phải chạy nhiều instance.</li>
+          <li>Worker cùng process: lỗi native nghiêm trọng trong thư viện PDF vẫn có thể làm chết cả API.</li>
+          <li>Việc xử lý tài liệu vẫn chạy trong process API: mất khi deploy, cạnh tranh tài nguyên với request.</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>Năng lực phân tích PDF bằng một nhân; đủ cho pilot, không đủ khi hàng trăm tenant cùng tải tài liệu. Hướng tiếp theo là worker service riêng (Chương 4.13).</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Thấp: một pool worker, một bảng đếm, vài chỉ số.</td></tr>
+        <tr><td>Độ phức tạp</td><td>Trung bình: người viết code phải hiểu chạy tới khi xong, điểm xen kẽ và quyền sở hữu Promise.</td></tr>
+        <tr><td>Khả năng mở rộng quy mô</td><td>Tốt cho việc chờ; mở rộng việc tính toán cần thêm process hoặc máy.</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Tốt nếu có luật lint cho Promise, test đồng thời cho các quy tắc nghiệp vụ có hạn mức, và cảnh báo event loop delay.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 Đặt việc nặng CPU ở đâu</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Chia nhỏ và nhường</th><th>Worker thread</th><th>Child process</th><th>Service riêng</th></tr></thead>
+      <tbody>
+        <tr><td>Thread chính còn phản hồi</td><td>Một phần</td><td>Có</td><td>Có</td><td>Có</td></tr>
+        <tr><td>Dùng thêm nhân CPU</td><td>Không</td><td>Có</td><td>Có</td><td>Có, kể cả máy khác</td></tr>
+        <tr><td>Cô lập lỗi và bộ nhớ</td><td>Không</td><td>Trung bình</td><td>Cao</td><td>Cao nhất</td></tr>
+        <tr><td>Chi phí gửi dữ liệu</td><td>Không</td><td>Sao chép hoặc chuyển quyền sở hữu</td><td>Tuần tự hóa qua IPC</td><td>Qua mạng, hàng đợi</td></tr>
+        <tr><td>Sống sót qua deploy API</td><td>Không</td><td>Không</td><td>Không</td><td>Có</td></tr>
+        <tr><td>Chi phí vận hành</td><td>Không thêm</td><td>Thấp</td><td>Thấp, thêm phụ thuộc hệ thống</td><td>Cao: thêm process, hàng đợi, giám sát</td></tr>
+        <tr><td>Phù hợp khi</td><td>Tự viết được vòng lặp, tổng CPU nhỏ</td><td>Thư viện JavaScript nặng CPU, kết quả nhỏ</td><td>Công cụ ngoài, thư viện kém ổn định</td><td>Việc dài, khối lượng lớn, cần thử lại</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.2 Chọn mô hình concurrency</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Thread-per-request</th><th>Event loop</th><th>Thread nhẹ (goroutine, virtual thread)</th></tr></thead>
+      <tbody>
+        <tr><td>Phong cách code</td><td>Tuần tự, blocking</td><td>Bất đồng bộ, lan khắp codebase</td><td>Tuần tự, blocking</td></tr>
+        <tr><td>Nhiều việc chờ đồng thời</td><td>Giới hạn bởi số thread</td><td>Rất nhiều, rẻ</td><td>Rất nhiều, rẻ</td></tr>
+        <tr><td>Việc nặng CPU</td><td>Tự dùng nhiều nhân</td><td>Phải tách ra</td><td>Tự dùng nhiều nhân</td></tr>
+        <tr><td>Race condition</td><td>Ở mọi câu lệnh với trạng thái chung</td><td>Chỉ tại điểm <code>await</code></td><td>Ở mọi câu lệnh với trạng thái chung</td></tr>
+        <tr><td>Cách gãy điển hình</td><td>Cạn thread khi phụ thuộc chậm</td><td>Một việc nặng chặn tất cả</td><td>Dồn tải xuống tài nguyên phía sau; pinning</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="opinion">
+      <p>Trong thực tế, lựa chọn mô hình concurrency thường đi theo lựa chọn ngôn ngữ và hệ sinh thái, vốn được quyết định bởi kỹ năng của đội nhiều hơn bởi tải. Tôi cho rằng điều quan trọng hơn chọn “đúng” mô hình là biết rõ mô hình mình đang dùng gãy ở đâu, rồi đo đúng chỉ số đó: số thread bận với thread-per-request, event loop delay với Node.js, độ sâu hàng chờ tài nguyên với thread nhẹ.</p>
+    </aside>
+
+    <h3>7.3 Bảo vệ trạng thái chung</h3>
+    <table>
+      <thead><tr><th>Cách</th><th>Đúng trong phạm vi</th><th>Chi phí</th><th>Phù hợp khi</th></tr></thead>
+      <tbody>
+        <tr><td>Lock trong process</td><td>Một process</td><td>Rất thấp</td><td>Trạng thái chỉ nằm trong process đó</td></tr>
+        <tr><td>Câu lệnh nguyên tử có điều kiện ở database</td><td>Mọi instance dùng chung database</td><td>Thấp</td><td>Bộ đếm, hạn mức, chuyển trạng thái đơn giản</td></tr>
+        <tr><td>Optimistic concurrency (phiên bản, ETag)</td><td>Mọi instance, kể cả client</td><td>Thấp khi ít tranh chấp; phải thử lại khi nhiều</td><td>Người dùng sửa cùng một đối tượng (Chương 1.7)</td></tr>
+        <tr><td>Khóa hàng, isolation level cao</td><td>Mọi instance</td><td>Trung bình; có thể sinh deadlock</td><td>Quy tắc liên quan nhiều hàng (Chương 2.9)</td></tr>
+        <tr><td>Một bên ghi duy nhất theo khóa</td><td>Toàn hệ thống</td><td>Thiết kế phức tạp hơn</td><td>Tranh chấp cao trên cùng thực thể (Phần V)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.4 Mức đồng thời cho lời gọi ra ngoài</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Tuần tự</th><th>Không giới hạn</th><th>Giới hạn theo định luật Little</th></tr></thead>
+      <tbody>
+        <tr><td>Thời gian hoàn thành</td><td>Dài nhất</td><td>Ngắn nhất khi mọi thứ ổn</td><td>Gần tối ưu</td></tr>
+        <tr><td>Áp lực lên phụ thuộc</td><td>Thấp nhất</td><td>Không kiểm soát được</td><td>Kiểm soát được</td></tr>
+        <tr><td>Bộ nhớ, kết nối</td><td>Thấp</td><td>Tỉ lệ với số việc</td><td>Có trần</td></tr>
+        <tr><td>Phù hợp khi</td><td>Thứ tự quan trọng, hoặc rất ít việc</td><td>Vài việc độc lập, số lượng cố định và nhỏ</td><td>Danh sách động, phụ thuộc có giới hạn tốc độ</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: Làm việc nặng CPU trên thread chính</h3>
+    <p><b>Biểu hiện:</b> phân tích file, <code>JSON.parse</code> payload lớn, sắp xếp danh sách lớn, regex trên văn bản dài ngay trong handler. <b>Vì sao sai:</b> mọi request khác chờ cho tới khi việc đó xong. <b>Hậu quả:</b> độ trễ của toàn hệ thống phụ thuộc vào request nặng nhất; health check thất bại dù process vẫn sống. <b>Cách tránh:</b> đo event loop delay; đưa việc nặng sang worker; đặt giới hạn kích thước đầu vào.</p>
+
+    <h3>Sai lầm 2: Tin rằng <code>async</code> làm code không chặn</h3>
+    <p><b>Biểu hiện:</b> bọc vòng lặp tính toán trong hàm async, hoặc thêm <code>await</code> giữa các bước tính toán. <b>Vì sao sai:</b> <code>await</code> giá trị đã có chỉ nhường cho hàng microtask, không nhường cho I/O. <b>Hậu quả:</b> chẩn đoán sai hướng, tìm lỗi ở database và mạng. <b>Cách tránh:</b> với mỗi việc, hỏi “nó chạy trên thread nào”; profile CPU khi event loop delay cao.</p>
+
+    <h3>Sai lầm 3: Promise không có chủ</h3>
+    <p><b>Biểu hiện:</b> quên <code>await</code>; <code>forEach(async ...)</code>; gọi hàm async “cho chạy nền” mà không bắt lỗi. <b>Vì sao sai:</b> không ai chờ kết quả, không ai nhận lỗi. <b>Hậu quả:</b> báo xong khi chưa xong; mất dữ liệu khi tắt; process chết vì unhandled rejection. <b>Cách tránh:</b> luật lint <code>no-floating-promises</code>; chạy nền phải tường minh và tự bắt lỗi.</p>
+
+    <h3>Sai lầm 4: <code>Promise.all</code> trên danh sách không giới hạn</h3>
+    <p><b>Biểu hiện:</b> <code>Promise.all(items.map(callApi))</code> với <code>items</code> lấy từ database. <b>Vì sao sai:</b> số việc đồng thời bằng độ dài danh sách, vốn tăng theo dữ liệu. <b>Hậu quả:</b> cạn pool, bị giới hạn tốc độ, hết bộ nhớ (Ví dụ 3). <b>Cách tránh:</b> giới hạn mức đồng thời tính từ định luật Little; xử lý theo lô.</p>
+
+    <h3>Sai lầm 5: Dùng lock trong bộ nhớ cho trạng thái dùng chung giữa nhiều instance</h3>
+    <p><b>Biểu hiện:</b> mutex hoặc biến cờ trong process để chống gửi trùng, chống vượt hạn mức. <b>Vì sao sai:</b> lock chỉ có hiệu lực trong process giữ nó. <b>Hậu quả:</b> đúng trên máy dev và staging một instance, sai trên production nhiều instance. <b>Cách tránh:</b> đồng bộ ở nơi sở hữu trạng thái: câu lệnh nguyên tử, ràng buộc unique, optimistic concurrency ở database.</p>
+
+    <h3>Sai lầm 6: Giữ tài nguyên có giới hạn trong khi chờ tài nguyên khác</h3>
+    <p><b>Biểu hiện:</b> xin chỗ semaphore lồng nhau; mượn thêm kết nối trong lúc đang giữ transaction; giữ lock trong lúc gọi mạng. <b>Vì sao sai:</b> tạo đủ điều kiện “giữ và chờ” của deadlock. <b>Hậu quả:</b> hệ thống đứng im không có lỗi, chỉ có hàng chờ dài dần (Câu 7). <b>Cách tránh:</b> không giữ khi chờ; truyền kết nối hoặc transaction đang có xuống hàm con; mọi lần chờ đều có thời hạn.</p>
+
+    <h3>Sai lầm 7: Cache và listener không có điểm kết thúc</h3>
+    <p><b>Biểu hiện:</b> <code>Map</code> toàn cục làm cache không giới hạn; listener và timer đăng ký mỗi lần mở mà không gỡ. <b>Vì sao sai:</b> GC không thu hồi được đối tượng còn tham chiếu. <b>Hậu quả:</b> bộ nhớ tăng đều, GC dày dần, cuối cùng hết heap (Ví dụ 5). <b>Cách tránh:</b> cache có giới hạn kích thước và thời hạn; mỗi điểm tạo có điểm hủy đối xứng; theo dõi mức đáy của heap sau GC.</p>
+
+    <h3>Sai lầm 8: Thêm thread hoặc tăng thread pool để chữa nghẽn CPU</h3>
+    <p><b>Biểu hiện:</b> tăng <code>UV_THREADPOOL_SIZE</code>, tăng số worker lên gấp đôi số nhân. <b>Vì sao sai:</b> code JavaScript không chạy trong thread pool; việc nặng CPU không nhanh hơn khi có nhiều thread hơn số nhân (Chương 1.9). <b>Hậu quả:</b> cấu hình phức tạp hơn, triệu chứng giữ nguyên hoặc nặng hơn do tranh CPU. <b>Cách tránh:</b> đo trước khi chỉnh; kích thước pool theo số nhân dành riêng cho loại việc đó.</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Tracing GC quyết định một đối tượng là rác dựa trên tiêu chí nào? Từ tiêu chí đó, giải thích vì sao ứng dụng Node.js vẫn có thể rò rỉ bộ nhớ, và vì sao GC có thể làm độ trễ p99 tăng dù độ trễ trung bình không đổi.</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt concurrency và parallelism. Trong EAP, việc phục vụ 40 luồng chat đang stream và việc phân tích 2 PDF trên 2 nhân, mỗi việc thuộc loại nào? Với mỗi việc, điều gì giới hạn năng lực?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> So sánh thread-per-request, event loop và thread nhẹ theo ba câu hỏi: trạng thái của request đang chờ được giữ ở đâu, điều gì xảy ra khi một phụ thuộc chậm từ 100 ms lên 3 giây, và điều gì xảy ra khi một request làm việc nặng CPU 5 giây.</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Đoạn code sau chạy <em>bên trong callback</em> của <code>fs.readFile</code>. Dự đoán thứ tự in ra và giải thích dựa trên các pha của event loop và hàng microtask.
+        <pre><code>fs.readFile(path, () =&gt; {
+  setTimeout(() =&gt; console.log("A timeout"), 0);
+  setImmediate(() =&gt; console.log("B immediate"));
+  Promise.resolve().then(() =&gt; console.log("C promise"));
+  process.nextTick(() =&gt; console.log("D nextTick"));
+  console.log("E sync");
+});</code></pre></li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao race condition vẫn xảy ra trong Node.js dù code JavaScript chạy trên một thread? Vì sao một mutex trong process không sửa được race của hạn mức tài liệu, nhưng lại là công cụ đúng cho việc giới hạn số tài liệu xử lý đồng thời?</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Sau khi ra mắt tính năng “tóm tắt hội thoại”, cứ vài phút độ trễ p99 của mọi API lại vọt lên khoảng 1,5 giây. CPU trung bình 40%, event loop delay max khoảng 1,4 giây. Tính năng mới đọc toàn bộ lịch sử hội thoại được lưu dưới dạng một chuỗi JSON khoảng 8 MB, gọi <code>JSON.parse</code>, rồi làm sạch văn bản bằng vài regex trước khi gửi cho LLM. Phân tích và đề xuất cách sửa.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Một buổi sáng, hai tài liệu nằm ở trạng thái <code>processing</code> mãi, mọi upload mới đều nhận 503, CPU gần 0%, không có log lỗi nào. Đọc code thấy <code>processDocument</code> xin chỗ từ <code>documentSlots</code> (2 chỗ), và khi tài liệu là bản cập nhật của tài liệu cũ, nó gọi <code>reindexKnowledgeBase</code>, hàm này cũng xin chỗ từ <code>documentSlots</code>. Giải thích bằng bốn điều kiện của deadlock và đề xuất cách sửa.</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Một đồng nghiệp đề xuất: “Viết lại API bằng Java 21 với virtual thread. Như vậy sẽ không còn lo event loop bị chặn, và cũng không còn race condition vì mỗi request có thread riêng.” Đánh giá đề xuất này.</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p>Tiêu chí là <b>khả năng truy cập được</b>: GC đi từ các gốc (biến trên stack, biến toàn cục) theo mọi tham chiếu. Đối tượng nào không tới được là rác. GC không biết chương trình có còn <em>định dùng</em> đối tượng hay không.</p>
+        <p>Vì vậy rò rỉ xảy ra khi đối tượng không còn cần nhưng vẫn còn đường tham chiếu: cache toàn cục không giới hạn, listener không gỡ, timer không hủy, Map theo request quên xóa ở nhánh lỗi.</p>
+        <p>GC làm p99 tăng vì các pha dừng thread chính chỉ rơi vào một phần nhỏ request. Request nào trùng thời điểm dừng sẽ chậm thêm đúng bằng thời gian dừng, trong khi đa số request không bị ảnh hưởng. Khi heap gần đầy, GC chạy dày và lâu hơn, nên ảnh hưởng tới đuôi càng rõ.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <p>Concurrency: nhiều việc có thời gian chồng lấn, tiến triển xen kẽ. Parallelism: nhiều việc thực thi cùng lúc trên nhiều đơn vị xử lý.</p>
+        <ul>
+          <li><b>40 luồng chat:</b> concurrency không cần parallelism. Một thread xen kẽ xử lý, vì mỗi luồng chủ yếu chờ token. Giới hạn là bộ nhớ cho trạng thái của mỗi luồng, số socket, và việc thread chính phải luôn rảnh để phản hồi kịp.</li>
+          <li><b>2 PDF trên 2 nhân:</b> parallelism. Giới hạn là số nhân và phần việc tuần tự (định luật Amdahl). Trên máy EAP, nhân còn phải chia cho thread chính và PostgreSQL. Vì vậy Ví dụ 1 chọn chỉ một worker.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <table>
+          <thead><tr><th></th><th>Thread-per-request</th><th>Event loop</th><th>Thread nhẹ</th></tr></thead>
+          <tbody>
+            <tr><td>Trạng thái request đang chờ</td><td>Trong stack của một thread hệ điều hành bị chặn</td><td>Trong closure trên heap; socket trong epoll</td><td>Trong stack nhỏ do runtime quản lý</td></tr>
+            <tr><td>Phụ thuộc chậm 100 ms → 3 s</td><td>Số thread cần tăng 30 lần; hết pool thì request mới xếp hàng, kể cả request không dùng phụ thuộc đó</td><td>Số việc chờ tăng 30 lần nhưng rẻ; giới hạn chuyển sang bộ nhớ và tài nguyên phía sau</td><td>Như event loop; cộng nguy cơ pinning trên JDK cũ</td></tr>
+            <tr><td>Một request nặng CPU 5 s</td><td>Chiếm một thread và một nhân; request khác chạy trên nhân khác</td><td>Mọi request khác trong process chờ 5 s</td><td>Chiếm một carrier thread; request khác chạy trên carrier khác</td></tr>
+          </tbody>
+        </table>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p>Thứ tự: <code>E sync</code> → <code>D nextTick</code> → <code>C promise</code> → <code>B immediate</code> → <code>A timeout</code>.</p>
+        <ul>
+          <li>Code đồng bộ trong callback chạy trước.</li>
+          <li>Khi callback xong, hàng nextTick được xử lý, rồi tới hàng microtask của Promise.</li>
+          <li>Callback của <code>readFile</code> chạy ở pha poll. Pha tiếp theo là check, nên <code>setImmediate</code> chạy trước. <code>setTimeout</code> phải chờ tới khi event loop quay lại xử lý timer. Tài liệu Node.js khẳng định: bên trong một callback I/O, <code>setImmediate</code> luôn chạy trước timer.</li>
+        </ul>
+        <p>Bài học: không nên viết code phụ thuộc vào thứ tự này. Câu hỏi chỉ để kiểm tra mô hình tư duy về event loop.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p>Code JavaScript chỉ không bị xen kẽ <em>giữa hai điểm <code>await</code></em>. Mỗi <code>await</code> nhường thread cho request khác. Nếu giữa bước đọc trạng thái và bước ghi có một <code>await</code>, request khác có thể thay đổi trạng thái ở giữa. Hơn nữa, trạng thái chung thường nằm ở database, nơi nhiều instance và job cùng truy cập.</p>
+        <p><b>Mutex trong process không sửa được race của hạn mức</b>, vì hạn mức là trạng thái trong PostgreSQL, dùng chung bởi mọi instance. Hai upload đến hai instance sẽ có hai mutex khác nhau.</p>
+        <p><b>Semaphore trong process lại đúng cho giới hạn xử lý tài liệu đồng thời</b>, vì tài nguyên được bảo vệ, tức RAM và CPU của chính máy đó, thuộc về chính process. Mỗi instance giới hạn phần của mình là đúng ý nghĩa. Nguyên lý chung: đồng bộ ở nơi sở hữu trạng thái hay tài nguyên được bảo vệ.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <p><b>Phân tích:</b> CPU trung bình thấp nhưng event loop delay max bằng đúng mức tăng của p99. Đây là dấu hiệu của những đoạn chặn thread chính ngắn, không phải quá tải CPU kéo dài. Ba nguồn có khả năng trong tính năng mới:</p>
+        <ul>
+          <li><code>JSON.parse</code> một chuỗi 8 MB, chạy đồng bộ trên thread chính.</li>
+          <li>Regex trên toàn bộ văn bản. Nếu có mẫu dễ backtrack, thời gian có thể tăng bùng nổ theo độ dài đầu vào.</li>
+          <li>Việc tạo và thu gom các chuỗi, đối tượng lớn gây GC dừng dài.</li>
+        </ul>
+        <p>Kiểm chứng bằng profile CPU (<code>--cpu-prof</code>) trong lúc tóm tắt.</p>
+        <p><b>Sửa:</b></p>
+        <ul>
+          <li>Không đọc toàn bộ lịch sử. Lấy N tin nhắn gần nhất, hoặc bản tóm tắt trước đó cộng phần mới (Chương 8.5).</li>
+          <li>Lưu tin nhắn thành từng hàng thay vì một chuỗi JSON lớn.</li>
+          <li>Rà soát regex: bỏ mẫu lồng lượng từ, đặt giới hạn độ dài đầu vào.</li>
+          <li>Nếu vẫn cần xử lý nặng, đưa vào worker.</li>
+          <li>Thêm cảnh báo event loop delay để bắt sớm những tính năng tương tự.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p>Đủ bốn điều kiện:</p>
+        <ol>
+          <li><b>Loại trừ lẫn nhau:</b> mỗi chỗ của semaphore chỉ một việc giữ.</li>
+          <li><b>Giữ và chờ:</b> mỗi <code>processDocument</code> giữ một chỗ và chờ chỗ thứ hai cho <code>reindexKnowledgeBase</code>.</li>
+          <li><b>Không thu hồi được:</b> semaphore không lấy lại chỗ từ việc đang giữ.</li>
+          <li><b>Chờ vòng tròn:</b> việc 1 chờ chỗ do việc 2 giữ, và ngược lại.</li>
+        </ol>
+        <p>Không có CPU, không có lỗi, vì cả hai chỉ đang chờ một Promise không bao giờ được resolve. Hàng đợi đầy nên upload mới nhận 503.</p>
+        <p><b>Sửa:</b></p>
+        <ul>
+          <li>Phá “giữ và chờ”: <code>reindexKnowledgeBase</code> khi được gọi từ bên trong <code>processDocument</code> dùng luôn chỗ đang giữ, không xin thêm. Truyền một tham số hoặc tách hàm nội bộ không xin chỗ.</li>
+          <li>Hoặc đổi thứ tự: nhả chỗ trước, rồi xếp việc reindex như một việc riêng.</li>
+          <li>Thêm thời hạn cho <code>acquire</code> để deadlock biến thành lỗi có log, thay vì im lặng.</li>
+          <li>Khi khởi động, đánh dấu các tài liệu kẹt ở <code>processing</code> quá hạn thành <code>failed</code> (Chương 1.9).</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p><b>Phần đúng:</b> với virtual thread, việc nặng CPU trong một request không chặn các request khác, vì chúng chạy trên các carrier thread khác, dùng được mọi nhân. Code blocking tuần tự dễ đọc hơn code async.</p>
+        <p><b>Phần sai và rủi ro:</b></p>
+        <ul>
+          <li><b>Race condition không biến mất mà tăng lên.</b> Với nhiều thread, trạng thái chung trong bộ nhớ có thể bị xen kẽ ở <em>mọi</em> câu lệnh, không chỉ tại <code>await</code>. Race của hạn mức nằm ở database, và vẫn còn nguyên ở mọi ngôn ngữ.</li>
+          <li><b>Việc nặng CPU vẫn tranh 2 vCPU với PostgreSQL.</b> Nó chỉ thôi chặn event loop, không thôi tốn CPU.</li>
+          <li><b>Chi phí viết lại rất lớn</b> với đội 6 người, mất kiến thức tích lũy, và rủi ro pinning, giới hạn chuyển xuống pool.</li>
+        </ul>
+        <p><b>Kết luận:</b> vấn đề thật đã được giải quyết với chi phí nhỏ hơn nhiều, bằng worker cho PDF và câu lệnh nguyên tử cho hạn mức. Viết lại không đáng, trừ khi có lý do khác như kỹ năng của đội hay hệ sinh thái thư viện.</p>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>EAP chuẩn bị chạy hai instance API (Chương 1.3). Một thành viên viết nhanh bản thử nghiệm của tính năng “email tóm tắt hằng ngày”: mỗi sáng 7 giờ, mỗi người dùng nhận một email tóm tắt hoạt động của tenant. Job được lên lịch trong chính process API, nên chạy ở <em>cả hai</em> instance. Code hiện tại bỏ qua bảng <code>email_outbox</code> đã thiết kế ở Chương 1.3:</p>
+      <pre><code>// api/src/notifications/digest.ts — bản cần review
+const sentToday = new Set&lt;string&gt;();                       // tenant đã gửi trong ngày
+
+export async function sendDailyDigests() {
+  const tenants = await tenantRepo.listActive();          // khoảng 60 tenant
+  tenants.forEach(async (t) =&gt; {
+    if (sentToday.has(t.id)) return;
+    const raw = fs.readFileSync(`/var/lib/eap/stats/${t.id}.json`, "utf8");  // tới 40 MB với tenant lớn
+    const stats = JSON.parse(raw);
+    const users = await userRepo.listByTenant(t.id);      // tới 2.000 người mỗi tenant
+    await Promise.all(users.map((u) =&gt; mailer.send(renderDigest(u, stats))));
+    sentToday.add(t.id);
+    auditLog.write({ tenantId: t.id, action: "digest.sent" });
+  });
+  logger.info("digests done");
+}</code></pre>
+      <p>Số liệu từ buổi chạy thử trên staging hai instance:</p>
+      <pre><code>07:00:00.214  digests done
+07:00:03.9    runtime loopDelayMaxMs=2910 (cả hai instance)
+07:00:05      mailer: 429 Too Many Requests (lặp lại hàng nghìn lần)
+07:00:41      pg: timeout exceeded when trying to connect (pool max 10)
+07:02:12      process exited, code 1: unhandled rejection (MailerError: 429)
+Ghi nhận: một số người nhận 2 email; một tenant không ai nhận; audit log thiếu bản ghi</code></pre>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Tìm và phân loại mọi vấn đề trong code.</li>
+        <li>Thiết kế lại để mỗi người dùng nhận đúng một email mỗi ngày, kể cả khi hai instance cùng chạy job và khi một instance chết giữa chừng.</li>
+        <li>Job không được làm chậm request của người dùng.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>Nhà cung cấp email giới hạn 50 email mỗi giây cho cả tài khoản, mỗi lời gọi mất khoảng 400 ms.</li>
+        <li>Tổng khoảng 60 tenant × trung bình 800 người = 48.000 email, phải gửi xong trước 7 giờ 30.</li>
+        <li>Pool database 10 kết nối mỗi instance. Chưa có hàng đợi bền vững hay worker riêng (Chương 4.13).</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li>Liệt kê các vấn đề, xếp vào các nhóm: chặn event loop, sai quyền sở hữu Promise, race condition và trùng lặp, thiếu giới hạn và backpressure.</li>
+        <li>Viết lại <code>sendDailyDigests</code>.</li>
+        <li>Tính mức đồng thời gửi email, và kiểm tra thời hạn 30 phút có khả thi không.</li>
+        <li>Giải thích cơ chế bảo đảm “đúng một email” giữa hai instance, và điều gì xảy ra khi một instance chết giữa chừng.</li>
+        <li>Nêu ba chỉ số cần giám sát cho job này.</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2–L3):</b> chỉ ra <code>forEach(async)</code>, <code>Promise.all</code> không giới hạn, <code>readFileSync</code> và <code>JSON.parse</code> lớn trên thread chính, <code>Set</code> trong bộ nhớ không có tác dụng giữa hai instance, <code>auditLog.write</code> không được await.</li>
+        <li><b>Tốt (L3):</b> mức đồng thời tính từ định luật Little và chia cho hai instance; chống trùng bằng ràng buộc ở database; lỗi từng email được ghi nhận và thử lại được.</li>
+        <li><b>Xuất sắc (L4):</b> dùng lại thiết kế <code>email_outbox</code> của Chương 1.3 để tách “quyết định gửi” khỏi “gửi”; nhận ra <code>Set</code> theo “ngày” còn sai cả khi qua nửa đêm và khi process khởi động lại; xử lý trường hợp instance chết sau khi nhận việc; chỉ ra vì sao file thống kê 40 MB là vấn đề thiết kế dữ liệu, không chỉ là vấn đề hiệu năng.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>“digests done” in ra sau 214 ms: hàm bao ngoài có chờ gì không?</li>
+        <li>Instance A thêm tenant vào <code>sentToday</code>. Instance B có thấy không? Process khởi động lại thì sao?</li>
+        <li>Nếu “nhận việc” và “ghi danh sách email cần gửi” nằm trong cùng một transaction, chuyện gì xảy ra khi instance chết giữa hai bước?</li>
+        <li>50 email mỗi giây × 0,4 giây mỗi lời gọi = bao nhiêu lời gọi đang diễn ra? Chia cho mấy instance?</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>1. Các vấn đề.</b></p>
+      <table>
+        <thead><tr><th style="width:24%">Nhóm</th><th>Vấn đề</th><th>Hậu quả quan sát được</th></tr></thead>
+        <tbody>
+          <tr><td>Chặn event loop</td><td><code>readFileSync</code> và <code>JSON.parse</code> file tới 40 MB trên thread chính</td><td>Event loop delay 2,9 giây ở cả hai instance, request người dùng lúc 7 giờ bị chậm</td></tr>
+          <tr><td>Quyền sở hữu Promise</td><td><code>forEach(async)</code>; <code>auditLog.write</code> không await; <code>Promise.all</code> fail-fast mà không ai bắt lỗi</td><td>“digests done” in ngay; unhandled rejection làm chết process lúc 07:02; audit log thiếu</td></tr>
+          <tr><td>Race và trùng lặp</td><td><code>sentToday</code> nằm trong bộ nhớ từng process; được thêm vào <em>sau</em> khi gửi; mất khi khởi động lại; không có khái niệm ngày</td><td>Người nhận 2 email (hai instance cùng gửi); tenant đang gửi dở lúc process chết thì không ai nhận</td></tr>
+          <tr><td>Thiếu giới hạn</td><td>60 tenant cùng lúc × tới 2.000 email cùng lúc; nạp cả danh sách người dùng</td><td>429 từ nhà cung cấp; cạn pool database</td></tr>
+          <tr><td>Thiết kế dữ liệu</td><td>Thống kê là file JSON 40 MB trên đĩa cục bộ</td><td>Chậm, chặn, và không có trên instance thứ hai nếu đĩa không dùng chung</td></tr>
+        </tbody>
+      </table>
+      <p><b>2. Viết lại: tách “quyết định gửi” khỏi “gửi”.</b></p>
+      <pre><code>// Giai đoạn 1 — xếp email vào outbox (chạy ở mọi instance, an toàn khi chạy trùng)
+export async function enqueueDailyDigests(day: string) {           // day = "2026-12-14" theo múi giờ của tenant
+  for (const t of await tenantRepo.listActive()) {                 // tuần tự theo tenant: dễ kiểm soát tải
+    const stats = await statsRepo.dailySummary(t.id, day);         // tổng hợp bằng SQL, vài KB, không đọc file 40 MB
+    for await (const users of userRepo.streamByTenant(t.id, 500)) {   // từng lô 500 người
+      await withTransaction(async (tx) =&gt; {
+        await outbox.insertMany(tx, users.map((u) =&gt; ({
+          dedupKey: `digest:${day}:${u.id}`,                       // UNIQUE: mỗi người một email mỗi ngày
+          tenantId: t.id, to: u.email, payload: renderDigest(u, stats),
+        })));                                                      // INSERT ... ON CONFLICT (dedup_key) DO NOTHING
+      });
+    }
+    await auditLog.write({ tenantId: t.id, action: "digest.enqueued", day });
+  }
+}
+
+// Giai đoạn 2 — bộ gửi outbox (mỗi instance tối đa 10 lời gọi đồng thời)
+const sendSlots = new Semaphore(10, 1_000);</code></pre>
+      <ul>
+        <li>Ràng buộc unique trên <code>dedup_key</code> là cơ chế chống trùng: instance thứ hai chèn trùng thì bị bỏ qua. Đây là đồng bộ ở nơi sở hữu trạng thái (mục 3.5), và cũng là thiết kế “bảng ngày đã gửi, unique theo tenant và ngày” của Chương 1.3, ở mức người dùng.</li>
+        <li>Mỗi lô là một transaction. Instance chết giữa chừng thì lô đó không được ghi gì. Lần chạy sau, hoặc instance kia, chèn lại, và những lô đã có bị bỏ qua nhờ ràng buộc unique. Vì vậy job có thể chạy lại bất kỳ lúc nào.</li>
+        <li>Bộ gửi lấy email từ outbox theo lô bằng <code>FOR UPDATE SKIP LOCKED</code> để hai instance không lấy cùng một email (chi tiết ở Phần II). Gửi thành công thì đánh dấu đã gửi. Lỗi 429 thì tôn trọng <code>Retry-After</code> và thử lại sau. Khóa idempotency gửi cho nhà cung cấp là <code>dedup_key</code>.</li>
+        <li>Thống kê được tổng hợp bằng SQL thay vì đọc file. Nếu bắt buộc phải xử lý dữ liệu lớn, việc đó chạy trong worker.</li>
+      </ul>
+      <p><b>3. Mức đồng thời.</b> Theo định luật Little: 50 email/giây × 0,4 giây = 20 lời gọi đang diễn ra cho cả tài khoản, tức 10 mỗi instance. Thời gian gửi 48.000 email ở 50 email/giây là 960 giây, khoảng 16 phút. Giai đoạn 1 chỉ là các lệnh INSERT theo lô, mất cỡ một phút. Tổng khoảng 17–18 phút, nằm trong thời hạn 30 phút với dư địa cho thử lại.</p>
+      <p><b>4. “Đúng một email”.</b> Chính xác hơn là “tối đa một email được <em>xếp hàng</em> mỗi người mỗi ngày”, nhờ ràng buộc unique. Phần gửi là “ít nhất một lần”: instance chết sau khi nhà cung cấp đã nhận email nhưng trước khi kịp đánh dấu đã gửi thì email sẽ được gửi lại. Khóa idempotency ở phía nhà cung cấp, nếu có hỗ trợ, thu hẹp khe hở này. Không thể đạt “đúng một lần” tuyệt đối qua một hệ thống bên ngoài. Đây là chủ đề của Chương 5.14.</p>
+      <p><b>5. Giám sát:</b></p>
+      <ul>
+        <li>Số email trong outbox chưa gửi, và tuổi của email cũ nhất. Cảnh báo nếu lúc 7 giờ 25 vẫn còn email của ngày hôm đó.</li>
+        <li>Tỉ lệ lỗi gửi theo mã lỗi, đặc biệt 429.</li>
+        <li>Event loop delay p99 của các instance trong khung 7:00–7:30. Phải không khác các giờ khác.</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li><b>Stack</b> thuộc về từng thread, rẻ nhưng nhỏ. <b>Heap</b> chứa đối tượng sống lâu, được <b>GC</b> thu hồi theo tiêu chí “còn tới được không”. Vì vậy vẫn có <b>rò rỉ bộ nhớ</b>: cache không giới hạn, listener không gỡ. GC dừng thread chính trong những pha ngắn, làm tăng độ trễ đuôi, và càng nặng khi heap gần đầy.</li>
+      <li><b>Concurrency</b> là xoay xở nhiều việc chồng lấn; <b>parallelism</b> là làm nhiều việc cùng lúc trên nhiều nhân. Định luật Little cho biết có bao nhiêu việc đồng thời. Định luật Amdahl cho biết song song hóa giúp được tới đâu.</li>
+      <li>Ba mô hình phục vụ request, <b>thread-per-request</b>, <b>event loop</b> và <b>thread nhẹ</b>, khác nhau ở chỗ giữ việc chờ, nên gãy ở những chỗ khác nhau. Không mô hình nào làm việc chờ hay giới hạn phía sau biến mất.</li>
+      <li><b>Event loop</b> của Node.js đi qua các pha cố định, và xử lý hết hàng nextTick và microtask sau mỗi callback. Code chạy tới khi xong: giữa hai <code>await</code> không bị xen kẽ, nhưng đoạn dài nhất là độ trễ tối thiểu của mọi request khác. <code>async</code> không làm việc nặng CPU thành không chặn. Đo bằng event loop delay và ELU.</li>
+      <li><b>Race condition</b> xảy ra tại mỗi điểm <code>await</code> giữa đọc và ghi. Bảo vệ <b>đoạn găng</b> ở nơi sở hữu trạng thái: lock trong process cho tài nguyên của process, câu lệnh nguyên tử hay ràng buộc ở database cho trạng thái dùng chung. <b>Deadlock</b> cần đủ bốn điều kiện; phá “giữ và chờ” và đặt thời hạn cho mọi lần chờ.</li>
+      <li>Mỗi Promise phải có chủ: được chờ, được nhận lỗi, được giới hạn. Tránh <code>forEach(async)</code>, floating promise, <code>Promise.all</code> không giới hạn.</li>
+      <li><b>Backpressure</b> giữ bộ nhớ có trần khi bên nhận chậm hơn bên gửi; mọi hàng đợi phải có giới hạn. Việc nặng CPU được đưa sang <b>worker thread</b>, child process hoặc service riêng, tùy mức cô lập cần thiết.</li>
+    </ul>
+    <p><b>Chương tiếp theo:</b> <a href="c11.html">1.11 Linux, Docker và cơ bản về Deployment</a>. Ba chương vừa qua xây dựng và vận hành một process trên một máy chủ được cài đặt bằng tay. Chương 1.11 trả lời câu hỏi: làm sao đóng gói process đó cùng mọi thứ nó cần, để chạy giống nhau trên mọi máy, và đưa nó lên server theo cách lặp lại được.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>Node.js Documentation — “The Node.js Event Loop” (các pha, <code>process.nextTick</code>, <code>setImmediate</code> và <code>setTimeout</code>), “Don't Block the Event Loop (or the Worker Pool)”, “Backpressuring in Streams”. <a href="https://nodejs.org/en/learn">nodejs.org/en/learn</a></li>
+      <li>Node.js API — <code>worker_threads</code> (<code>resourceLimits</code>, <code>transferList</code>, <code>SharedArrayBuffer</code>), <code>perf_hooks</code> (<code>monitorEventLoopDelay</code>, <code>eventLoopUtilization</code>), <code>stream</code> (<code>highWaterMark</code>, <code>write()</code> và <code>'drain'</code>, <code>pipeline</code>), CLI (<code>--unhandled-rejections</code>, <code>--trace-gc</code>, <code>--cpu-prof</code>, <code>--heapsnapshot-signal</code>). <a href="https://nodejs.org/api/">nodejs.org/api</a></li>
+      <li>V8 Blog — Peter Marshall, “Trash talk: the Orinoco garbage collector”, 2019. <a href="https://v8.dev/blog/trash-talk">v8.dev/blog/trash-talk</a></li>
+      <li>Rob Pike — “Concurrency is not Parallelism”, Heroku Waza, 2012. <a href="https://go.dev/blog/waza-talk">go.dev/blog/waza-talk</a></li>
+      <li>Remzi H. Arpaci-Dusseau, Andrea C. Arpaci-Dusseau — <i>Operating Systems: Three Easy Pieces</i>, phần Concurrency: “Locks”, “Semaphores”, “Common Concurrency Problems”. <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/">pages.cs.wisc.edu/~remzi/OSTEP</a></li>
+      <li>E. G. Coffman, M. J. Elphick, A. Shoshani — “System Deadlocks”, <i>ACM Computing Surveys</i> 3(2), 1971.</li>
+      <li>Gene M. Amdahl — “Validity of the Single Processor Approach to Achieving Large Scale Computing Capabilities”, AFIPS Spring Joint Computer Conference, 1967.</li>
+      <li>OpenJDK — JEP 444: Virtual Threads (JDK 21); JEP 491: Synchronize Virtual Threads without Pinning (JDK 24). <a href="https://openjdk.org/jeps/444">openjdk.org/jeps/444</a></li>
+      <li>The Go Programming Language — “Go 1.4 Release Notes” (kích thước stack khởi đầu của goroutine); “A Guide to the Go Garbage Collector”. <a href="https://go.dev/doc/gc-guide">go.dev/doc/gc-guide</a></li>
+      <li>Python — PEP 703: Making the Global Interpreter Lock Optional in CPython. <a href="https://peps.python.org/pep-0703/">peps.python.org/pep-0703</a></li>
+      <li>Piscina — README (pool worker thread, <code>maxQueue</code>, <code>resourceLimits</code>, hủy bằng <code>AbortSignal</code>). <a href="https://github.com/piscinajs/piscina">github.com/piscinajs/piscina</a>; p-limit — README. <a href="https://github.com/sindresorhus/p-limit">github.com/sindresorhus/p-limit</a></li>
+      <li>typescript-eslint — rule <code>no-floating-promises</code>. <a href="https://typescript-eslint.io/rules/no-floating-promises/">typescript-eslint.io</a></li>
+      <li>OWASP — “Regular expression Denial of Service (ReDoS)”. <a href="https://owasp.org/www-community/attacks/Regular_expression_Denial_of_Service_-_ReDoS">owasp.org</a></li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

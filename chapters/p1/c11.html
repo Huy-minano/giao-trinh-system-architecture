@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.11 · Linux, Docker và cơ bản về Deployment — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.11">
+<article id="content" class="doc">
+
+  <h1>Chương 1.11 · Linux, Docker và cơ bản về Deployment</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Thời lượng ước tính: 5–6 giờ · Tiên quyết: <a href="c09.html">1.9 Operating System và Process</a></p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Đọc và đặt được quyền file, user, thư mục chuẩn và cấu hình systemd cho một service trên Linux theo nguyên tắc đặc quyền tối thiểu. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Giải thích container là gì dưới góc nhìn của kernel (namespaces, cgroups), và phân biệt container với máy ảo về cô lập, chi phí và rủi ro. <span class="level-tag">L2</span></li>
+      <li>Phân biệt image, layer, container, volume, registry, tag và digest, và giải thích mạng của Docker: DNS theo tên service, publish port, ý nghĩa của <code>localhost</code> trong container. <span class="level-tag">L2</span></li>
+      <li>Viết được Dockerfile tốt: multi-stage, tận dụng cache, không chạy bằng root, xử lý tín hiệu đúng, không chứa secret. <span class="level-tag">L3</span></li>
+      <li>Mô tả một hệ nhiều thành phần bằng Docker Compose, với healthcheck, volume, giới hạn tài nguyên và reverse proxy kết thúc TLS. <span class="level-tag">L3</span></li>
+      <li>Lập quy trình deploy và rollback lặp lại được, ước lượng downtime, và đánh giá khi nào container là lựa chọn đúng. <span class="level-tag">L3</span> <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Ba chương vừa qua xây dựng một process và vận hành nó trên một máy chủ được cài đặt bằng tay. Chương này hỏi: làm sao để máy chủ thứ hai, thứ mười, hay máy chủ dựng lại sau sự cố, chạy <em>đúng như</em> máy chủ đầu tiên? Câu trả lời là biến môi trường chạy thành một sản phẩm build được, kiểm tra được và thay thế được, thay vì một chuỗi thao tác bằng tay.</p>
+
+    <h3>Máy chủ thứ hai mất hai ngày</h3>
+    <p>Một khách hàng lớn ký hợp đồng với EAP, kèm điều kiện dữ liệu phải lưu trong khu vực địa lý của họ. Đây là ràng buộc đã biết từ đầu (Chương 1.1). Đội cần dựng một máy chủ thứ hai, giống hệt máy chủ hiện tại, ở một trung tâm dữ liệu khác.</p>
+    <p>Tài liệu cài đặt trên wiki có 43 bước: tạo user, cài Node.js, cài PostgreSQL, cấu hình Nginx, chứng chỉ, file unit systemd, thư mục upload, firewall… Kỹ sư DevOps mất hai ngày. Tuần đầu tiên, máy mới gặp ba vấn đề mà máy cũ không có:</p>
+    <ul>
+      <li><b>Email tóm tắt hằng ngày gửi lúc 14 giờ thay vì 7 giờ sáng.</b> Máy mới để múi giờ UTC, còn máy cũ đã được ai đó đổi múi giờ từ lâu, và không ai ghi lại.</li>
+      <li><b>API trả lỗi EMFILE khi có nhiều người dùng.</b> Bước đặt <code>LimitNOFILE</code> được thêm vào file unit trên máy cũ sau sự cố ở Chương 1.9, nhưng wiki chưa được cập nhật.</li>
+      <li><b>Một màn hình hiển thị sai định dạng ngày.</b> Máy mới cài dependency bằng <code>npm install</code> thay vì <code>npm ci</code>, nên một thư viện con lên phiên bản khác (Chương 1.3).</li>
+    </ul>
+    <p>Không bước nào khó. Vấn đề là máy chủ cũ đã trở thành một hiện vật độc nhất: trạng thái thật của nó là tổng của mọi thao tác từng làm trên nó, và không ai biết hết những thao tác đó.</p>
+    <p>Chương này đi theo hai bước:</p>
+    <ul>
+      <li>Hiểu đủ Linux để biết một service cần những gì: user, quyền, thư mục, service manager, log.</li>
+      <li>Đóng gói những thứ đó bằng container, để môi trường chạy được mô tả bằng file trong repository, build ra một image, và image đó chạy giống nhau ở mọi nơi.</li>
+    </ul>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>Chương này dùng trực tiếp các khái niệm của Chương 1.9 (process, signal, cgroups, giới hạn tài nguyên), Chương 1.5 (port, loopback, firewall, reverse proxy) và Chương 1.3 (cấu hình qua biến môi trường, build artifact, lockfile). Các chương sau sẽ dựa trên nó:</p>
+    <ul>
+      <li>Các môi trường dev, staging, production và cách “build một lần, deploy nhiều nơi”: Chương 1.12.</li>
+      <li>Load balancer và deploy không gián đoạn với nhiều instance: Chương 4.7.</li>
+      <li>Pipeline CI/CD tự động: Chương 6.15.</li>
+      <li>Kubernetes và hạ tầng dưới dạng code: Chương 6.16.</li>
+    </ul>
+
+    <h3>Phạm vi</h3>
+    <aside class="callout" data-kind="note">
+      <p>Chương dùng Docker và Docker Compose vì đây là công cụ phổ biến nhất để học container. Các khái niệm image, layer, container, volume tuân theo chuẩn mở OCI, và áp dụng cho các công cụ khác như Podman, containerd. Chương không dạy Kubernetes, CI/CD hay hạ tầng cloud, chỉ chỉ ra chỗ những công cụ đó bắt đầu cần thiết.</p>
+    </aside>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 Linux cho backend developer</h3>
+      <p>Một backend developer không cần quản trị Linux như một kỹ sư hệ thống, nhưng cần biết service của mình sống ở đâu trên máy, chạy với quyền gì, được ai khởi động, và ghi log đi đâu. Đây cũng chính là những thứ một Dockerfile và một file Compose phải mô tả.</p>
+      <h4>Cây thư mục</h4>
+      <p>Linux theo một quy ước gọi là Filesystem Hierarchy Standard: mỗi loại dữ liệu có chỗ riêng. Biết quy ước này giúp đoán được file ở đâu trên một máy lạ, và quyết định thư mục nào cần sao lưu, thư mục nào có thể xóa.</p>
+      <table>
+        <thead><tr><th style="width:18%">Thư mục</th><th>Chứa gì</th><th style="width:36%">Với EAP</th></tr></thead>
+        <tbody>
+          <tr><td><code>/etc</code></td><td>Cấu hình của hệ thống và các service</td><td><code>/etc/eap/api.env</code>, <code>/etc/nginx/</code>, file unit trong <code>/etc/systemd/system/</code></td></tr>
+          <tr><td><code>/opt</code></td><td>Phần mềm cài ngoài trình quản lý gói</td><td>Code đã build: <code>/opt/eap/api/</code></td></tr>
+          <tr><td><code>/var/lib</code></td><td>Dữ liệu trạng thái lâu dài của service</td><td>File tài liệu <code>/var/lib/eap/files</code>, dữ liệu PostgreSQL. <b>Phải sao lưu</b></td></tr>
+          <tr><td><code>/var/log</code></td><td>Log dạng file</td><td>Log truy cập của Nginx</td></tr>
+          <tr><td><code>/tmp</code></td><td>File tạm, có thể bị xóa khi khởi động lại</td><td>Không dùng cho dữ liệu cần giữ</td></tr>
+          <tr><td><code>/run</code></td><td>Dữ liệu lúc chạy, nằm trong RAM: socket, file PID</td><td>Socket của PostgreSQL</td></tr>
+          <tr><td><code>/proc</code></td><td>Cửa sổ vào kernel (Chương 1.9)</td><td><code>/proc/&lt;pid&gt;/limits</code>, <code>/proc/&lt;pid&gt;/fd</code></td></tr>
+        </tbody>
+      </table>
+      <h4>User, nhóm và quyền</h4>
+      <p>Mọi process chạy dưới danh nghĩa một user (UID) và một nhóm chính (GID). Mọi file có một chủ sở hữu, một nhóm, và ba bộ quyền đọc, ghi, thực thi (<code>r</code>, <code>w</code>, <code>x</code>) cho chủ sở hữu, cho nhóm và cho mọi người khác. Kernel kiểm tra quyền ở mỗi lần mở file (Chương 1.9).</p>
+      <pre><code>$ ls -l /etc/eap/ /var/lib/eap/
+-rw-r----- 1 root eap   412 Dec 14 09:00 api.env     ← 640: root đọc ghi, nhóm eap chỉ đọc, người khác không thấy gì
+drwxr-x--- 4 eap  eap  4096 Dec 14 09:00 files       ← 750: thư mục do eap sở hữu, nhóm chỉ đọc và đi vào</code></pre>
+      <p>Dạng số là tổng của <code>r</code> = 4, <code>w</code> = 2, <code>x</code> = 1 cho từng bộ: 640 là <code>rw-</code> / <code>r--</code> / <code>---</code>. Với thư mục, <code>x</code> nghĩa là được đi vào, còn <code>r</code> nghĩa là được liệt kê nội dung. File chứa secret như <code>api.env</code> nên ở mức 600 hoặc 640, không bao giờ cho “người khác” đọc.</p>
+      <aside class="callout" data-kind="term" data-term="Principle of Least Privilege" data-vi="Nguyên tắc đặc quyền tối thiểu">
+        <p><strong>Nguyên tắc đặc quyền tối thiểu (Principle of Least Privilege)</strong> — mỗi thành phần chỉ được cấp đúng những quyền cần để làm việc của nó, không hơn. Khi thành phần đó bị lỗi hoặc bị chiếm quyền, thiệt hại bị giới hạn trong phạm vi quyền nó có.</p>
+      </aside>
+      <p>Áp dụng cho EAP: process API chạy bằng user hệ thống <code>eap</code>, không có shell đăng nhập. User này chỉ ghi được vào <code>/var/lib/eap</code>, chỉ đọc được file cấu hình của mình, và không đọc được dữ liệu của PostgreSQL. Nếu kẻ tấn công khai thác được một lỗ hổng trong thư viện phân tích PDF, họ có quyền của <code>eap</code>, không phải quyền <code>root</code>.</p>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Vì sao Nginx nghe được port 443 mà API thì không cần.</b> Trên Linux, chỉ process có đặc quyền mới mở được port dưới 1024. Nginx khởi động process chính bằng root để mở port 80 và 443, rồi chạy các worker process, nơi xử lý request, bằng một user không có đặc quyền. API nghe port 3000 nên không cần đặc quyền nào. Đây là một ví dụ của việc chỉ giữ đặc quyền trong khoảnh khắc thật sự cần.</p>
+      </aside>
+      <h4>systemd và log</h4>
+      <p>Chương 1.9 đã dùng systemd để chạy API. Vài thao tác hằng ngày:</p>
+      <pre><code>$ sudo systemctl enable --now eap-api     # bật tự khởi động cùng máy, và khởi động ngay
+$ systemctl status eap-api                # trạng thái, PID, bộ nhớ, vài dòng log gần nhất
+$ sudo systemctl restart eap-api          # gửi SIGTERM, chờ, khởi động lại (Chương 1.9)
+$ journalctl -u eap-api --since "10 min ago" -f   # theo dõi log của riêng service này</code></pre>
+      <p>File unit cũng khai báo thứ tự khởi động, ví dụ <code>After=network-online.target postgresql.service</code>. Lưu ý <code>After=</code> chỉ quy định thứ tự, không đảm bảo PostgreSQL đã sẵn sàng nhận kết nối. Ứng dụng vẫn phải thử kết nối lại khi khởi động. Docker Compose có đúng vấn đề này ở mục 3.6.</p>
+      <aside class="callout" data-kind="practice">
+        <p><b>Ứng dụng ghi log ra stdout, nền tảng lo phần còn lại.</b> API của EAP ghi log JSON ra stdout (Chương 1.8). systemd chuyển stdout vào journald, và Docker cũng thu stdout của container. Ứng dụng không tự mở file log, không tự xoay vòng file. Đây là nguyên tắc XI của The Twelve-Factor App. Nó làm cho cùng một ứng dụng chạy được dưới systemd, trong container, hay trên Kubernetes mà không sửa gì. Log dạng file vẫn cần công cụ xoay vòng (<code>logrotate</code>) và giới hạn dung lượng, nếu không ổ đĩa sẽ đầy.</p>
+      </aside>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 Vấn đề thật: môi trường không lặp lại được</h3>
+      <aside class="callout" data-kind="term" data-term="Configuration Drift" data-vi="Trôi lệch cấu hình">
+        <p><strong>Trôi lệch cấu hình (Configuration Drift)</strong> — hiện tượng các máy chủ đáng lẽ giống nhau dần dần khác nhau, vì mỗi máy nhận những thay đổi nhỏ bằng tay, vào những thời điểm khác nhau, mà không được ghi lại. Kết quả là trạng thái thật của máy không còn khớp với bất kỳ tài liệu hay script nào.</p>
+      </aside>
+      <p>Câu chuyện ở phần mở đầu là trôi lệch cấu hình. Có ba mức tiếp cận để chống nó, mỗi mức đẩy thêm một phần môi trường vào thứ có thể build và kiểm tra:</p>
+      <table>
+        <thead><tr><th style="width:24%">Cách</th><th>Mô tả</th><th style="width:34%">Hạn chế</th></tr></thead>
+        <tbody>
+          <tr><td>Tài liệu và thao tác tay</td><td>Wiki 43 bước</td><td>Phụ thuộc người làm; tài liệu lạc hậu dần</td></tr>
+          <tr><td>Script, công cụ quản lý cấu hình</td><td>Script cài đặt, Ansible… áp cùng các bước lên mọi máy</td><td>Vẫn sửa máy đang chạy; kết quả phụ thuộc trạng thái trước đó của máy và của kho gói lúc chạy</td></tr>
+          <tr><td>Đóng gói thành image bất biến</td><td>Build một lần ra image chứa runtime, thư viện hệ thống và ứng dụng; mọi máy chạy cùng image</td><td>Phải học công cụ mới; dữ liệu và cấu hình vẫn nằm ngoài image</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="principle">
+        <p><b>Thay thế thay vì sửa tại chỗ.</b> Muốn thay đổi một service đang chạy, build ra phiên bản mới của artifact rồi thay cái cũ, thay vì đăng nhập vào máy để sửa. Như vậy mỗi phiên bản đang chạy đều tương ứng với một artifact có tên, có nguồn gốc trong repository, và quay lại được. Đây là mở rộng của ý tưởng build artifact ở Chương 1.3, từ code sang cả môi trường chạy.
+          <br><b>Ngoại lệ:</b> khi có sự cố khẩn cấp, sửa tay có thể là cách nhanh nhất để cầm máu. Nhưng thay đổi đó phải được đưa ngược vào repository ngay sau đó, nếu không lần deploy tiếp theo sẽ xóa mất nó, hoặc tệ hơn là giữ lại một máy khác biệt.</p>
+      </aside>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 Container và máy ảo</h3>
+      <p>Có hai cách phổ biến để chạy một môi trường đóng gói sẵn: máy ảo và container. Chúng thường được so sánh như “nặng” và “nhẹ”, nhưng khác biệt thật sự nằm ở chỗ ranh giới cô lập được đặt ở đâu.</p>
+      <ul>
+        <li><b>Máy ảo (virtual machine)</b>: hypervisor giả lập phần cứng. Mỗi máy ảo có kernel riêng, hệ điều hành riêng, khởi động như một máy thật trong vài chục giây. Ranh giới cô lập là phần cứng ảo.</li>
+        <li><b>Container</b>: không có kernel riêng. Nó là process bình thường trên kernel của máy chủ, được kernel cho một góc nhìn riêng về hệ thống và một ngân sách tài nguyên riêng.</li>
+      </ul>
+      <aside class="callout" data-kind="term" data-term="Container" data-vi="Container (giữ nguyên)">
+        <p><strong>Container</strong> — một hoặc một nhóm process chạy trực tiếp trên kernel của máy chủ, được cô lập bằng namespaces (mỗi container thấy cây process, mạng, hệ thống file riêng), được giới hạn tài nguyên bằng cgroups, và có hệ thống file gốc lấy từ một image. Với kernel, container không phải một khái niệm riêng: nó là các process với cấu hình cô lập đặc biệt.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Namespace" data-vi="Không gian tên">
+        <p><strong>Không gian tên (namespace)</strong> — cơ chế của kernel Linux cho phép một nhóm process có góc nhìn riêng về một loại tài nguyên hệ thống. Các loại chính:</p>
+        <ul>
+          <li><code>pid</code>: cây process riêng, process đầu tiên có PID 1.</li>
+          <li><code>net</code>: card mạng, địa chỉ IP, bảng port và <code>localhost</code> riêng.</li>
+          <li><code>mnt</code>: cây thư mục riêng, gốc là hệ thống file của image.</li>
+          <li><code>uts</code>: hostname riêng.</li>
+          <li><code>ipc</code>: kênh giao tiếp giữa process riêng.</li>
+          <li><code>user</code>: ánh xạ UID bên trong sang UID khác bên ngoài.</li>
+          <li><code>cgroup</code>: góc nhìn riêng về cây cgroup.</li>
+        </ul>
+      </aside>
+      <p>Namespace quyết định container <em>thấy</em> gì. cgroups, đã gặp ở Chương 1.9 qua <code>MemoryMax=</code> của systemd, quyết định container <em>dùng được</em> bao nhiêu. Có thể quan sát điều này từ máy chủ:</p>
+      <pre><code>$ docker exec eap-api-1 ps -o pid,user,cmd
+  PID USER     CMD
+    1 node     node dist/server.js           ← bên trong: PID 1, user node
+
+$ ps -o pid,user,cmd -C node
+  PID USER     CMD
+41872 1000     node dist/server.js           ← trên máy chủ: chỉ là một process, PID 41872, UID 1000</code></pre>
+      <p>Cùng một process, hai góc nhìn. Mọi công cụ của Chương 1.9 (<code>/proc</code>, <code>strace</code>, <code>dmesg</code>, OOM killer) vẫn áp dụng nguyên vẹn cho container khi nhìn từ máy chủ.</p>
+      <table>
+        <thead><tr><th style="width:22%">Tiêu chí</th><th>Máy ảo</th><th>Container</th></tr></thead>
+        <tbody>
+          <tr><td>Kernel</td><td>Riêng cho mỗi máy</td><td>Dùng chung kernel của máy chủ</td></tr>
+          <tr><td>Khởi động</td><td>Hàng chục giây (khởi động một hệ điều hành)</td><td>Bằng thời gian khởi động process</td></tr>
+          <tr><td>Kích thước</td><td>Vài GB (cả hệ điều hành)</td><td>Hàng chục tới vài trăm MB, các layer dùng chung</td></tr>
+          <tr><td>Ranh giới cô lập</td><td>Phần cứng ảo; lỗ hổng kernel của một máy không ảnh hưởng máy khác</td><td>Cấu hình của kernel; một lỗ hổng kernel ảnh hưởng mọi container trên máy</td></tr>
+          <tr><td>Chạy hệ điều hành khác</td><td>Được (Windows trên Linux)</td><td>Không: container Linux cần kernel Linux. Docker Desktop trên macOS và Windows chạy một máy ảo Linux ẩn</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Container là một máy ảo nhẹ, nên cô lập an toàn như máy ảo.” <b>Thực tế:</b> container là process trên kernel dùng chung. Theo mặc định, Docker không bật ánh xạ user, nên <code>root</code> trong container chính là UID 0 đối với kernel. Nó chỉ bị hạn chế bởi namespace, danh sách capability rút gọn và bộ lọc system call mặc định. Một lỗ hổng kernel, một volume gắn nhầm thư mục hệ thống, hay việc gắn <code>/var/run/docker.sock</code> vào container đều có thể biến quyền trong container thành quyền root trên máy chủ.
+          <b>Hệ quả nếu hiểu sai:</b> chạy code không tin cậy, như plugin của khách hàng hay code do AI agent sinh ra, trong container thường và tin rằng nó đã được cách ly. Với nhu cầu đó cần ranh giới mạnh hơn, như máy ảo nhẹ, gVisor, hay sandbox chuyên dụng (Chương 6.8, 8.19).</p>
+      </aside>
+      <aside class="callout" data-kind="context">
+        <p><b>Image cũng phụ thuộc kiến trúc CPU.</b> Image build cho <code>linux/amd64</code> chạy trên máy ARM (máy Mac dùng chip Apple, máy chủ ARM của cloud) chỉ qua giả lập, chậm hơn nhiều và đôi khi lỗi với thư viện native như Argon2. Khi đội dùng nhiều kiến trúc, cần build image đa nền tảng. “Chạy giống nhau ở mọi nơi” đúng với cùng kernel họ Linux và cùng kiến trúc CPU, không phải vô điều kiện.</p>
+      </aside>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 Docker: image, layer, container, volume, network</h3>
+      <aside class="callout" data-kind="term" data-term="Container Image" data-vi="Image của container">
+        <p><strong>Image</strong> — gói bất biến chứa mọi thứ cần để khởi động một container: một chồng <strong>layer</strong> hệ thống file chỉ đọc, cộng cấu hình chạy (lệnh khởi động, biến môi trường, user, thư mục làm việc). Image được định danh duy nhất bằng <strong>digest</strong>, tức mã băm SHA-256 của nội dung. <strong>Tag</strong> như <code>eap/api:3f9c2e1</code> chỉ là một cái tên dễ đọc trỏ tới một digest, và có thể bị gán lại.</p>
+      </aside>
+      <h4>Layer và copy-on-write</h4>
+      <p>Mỗi lệnh trong Dockerfile thay đổi hệ thống file, như <code>COPY</code> hay <code>RUN</code>, tạo ra một layer chứa đúng phần thay đổi đó. Khi chạy, Docker xếp chồng các layer bằng một union filesystem (thường là overlay2) để container thấy một cây thư mục duy nhất, và đặt lên trên cùng một layer mỏng <em>ghi được</em> riêng cho container. Ba hệ quả quan trọng:</p>
+      <ul>
+        <li><b>Layer được dùng chung.</b> Mười image cùng dựa trên <code>node:24-bookworm-slim</code> chỉ lưu và tải layer gốc một lần.</li>
+        <li><b>Layer được cache khi build.</b> Nếu một lệnh và mọi đầu vào của nó không đổi, Docker dùng lại layer cũ thay vì chạy lại. Một layer thay đổi thì mọi layer phía sau phải build lại (mục 3.5).</li>
+        <li><b>Xóa ở layer sau không xóa khỏi layer trước.</b> Nếu một layer chép file <code>.env</code> vào image, và layer sau chạy <code>rm .env</code>, file chỉ bị <em>che</em>, nội dung vẫn nằm trong image. Ai tải được image là lấy được file (Ví dụ 2).</li>
+      </ul>
+      <h4>Container và dữ liệu</h4>
+      <p>Container là một lần chạy của image. Mọi thứ container ghi vào hệ thống file, nếu không đi vào volume, sẽ nằm trong layer ghi được của nó, và <b>mất khi container bị xóa</b>. Mỗi lần deploy phiên bản mới, Docker Compose xóa container cũ và tạo container mới từ image mới. Vì vậy, với container, “khởi động lại” và “thay mới” là hai chuyện rất khác nhau.</p>
+      <aside class="callout" data-kind="term" data-term="Volume" data-vi="Volume (giữ nguyên)">
+        <p><strong>Volume</strong> — vùng lưu trữ nằm ngoài vòng đời của container, được gắn vào một đường dẫn bên trong container. Có hai dạng chính:</p>
+        <ul>
+          <li><strong>Named volume</strong>: do Docker quản lý, nằm dưới thư mục dữ liệu của Docker trên máy chủ.</li>
+          <li><strong>Bind mount</strong>: gắn trực tiếp một đường dẫn của máy chủ vào container.</li>
+        </ul>
+        <p>Dữ liệu trong volume còn nguyên khi container bị xóa và tạo lại.</p>
+      </aside>
+      <aside class="callout" data-kind="principle">
+        <p><b>Container phải dùng một lần rồi bỏ được; trạng thái phải nằm ngoài nó.</b> Đây là nguyên tắc process stateless của Chương 1.3, áp dụng cho cả hệ thống file. Mọi thứ cần sống qua một lần deploy phải nằm trong volume hoặc trong dịch vụ bên ngoài: dữ liệu PostgreSQL, file tài liệu đã tải lên, chứng chỉ TLS. Khi đó container có thể bị xóa, tạo lại, chuyển sang máy khác mà không mất gì.
+          <br><b>Ngoại lệ:</b> dữ liệu thật sự tạm thời, như file upload đang xử lý dở, có thể nằm trong container. Nhưng phải chấp nhận nó mất khi deploy, và có cơ chế dọn dẹp, đánh dấu lỗi như ở Chương 1.9.</p>
+      </aside>
+      <h4>Registry</h4>
+      <p>Image được đẩy lên một <b>registry</b> (Docker Hub, GitHub Container Registry, hay registry riêng của công ty), và máy chủ kéo image từ đó về. Registry là kho artifact của container, giống npm registry với package (Chương 1.3).</p>
+      <h4>Mạng của container</h4>
+      <p>Mỗi container có network namespace riêng, nên có địa chỉ IP riêng và <code>localhost</code> riêng. Docker Compose tạo cho mỗi project một mạng bridge riêng, trên đó các container gọi nhau bằng <b>tên service</b>. Một DNS server nhúng của Docker, ở địa chỉ <code>127.0.0.11</code> bên trong container, phân giải <code>postgres</code> thành IP của container PostgreSQL. Bốn hệ quả mà gần như ai container hóa lần đầu cũng gặp:</p>
+      <ul>
+        <li><b><code>localhost</code> trong container là chính container đó.</b> API gọi <code>localhost:5432</code> sẽ không tìm thấy PostgreSQL đang chạy ở container khác. Phải dùng <code>postgres:5432</code>.</li>
+        <li><b>Process phải nghe trên <code>0.0.0.0</code> trong container.</b> Ở Chương 1.5, API nghe <code>127.0.0.1:3000</code> để chỉ Nginx trên cùng máy gọi được. Trong container, <code>127.0.0.1</code> là loopback riêng của container API, nên Nginx ở container khác không với tới. Nghe <code>0.0.0.0</code> trong container vẫn an toàn, vì port đó chỉ lộ ra mạng nội bộ của Compose, trừ khi được publish.</li>
+        <li><b>Publish port là mở cửa ra máy chủ.</b> <code>ports: ["443:443"]</code> chuyển port 443 của máy chủ vào container. Theo mặc định, port được publish trên mọi địa chỉ của máy chủ. Chỉ service cần nhận kết nối từ bên ngoài mới nên publish port.</li>
+        <li><b>Port đã publish đi vòng qua firewall ufw.</b> Docker tự thêm luật iptables, và gói tin tới port đã publish được chuyển hướng trước khi tới các luật của ufw. Tài liệu Docker nói rõ điều này. Publish <code>5432:5432</code> trên máy chủ có IP công khai là mở PostgreSQL ra Internet, dù ufw đang “chặn” port 5432 (Ví dụ 3). Nếu buộc phải publish cho việc quản trị, gắn vào loopback của máy chủ: <code>127.0.0.1:5432:5432</code>.</li>
+      </ul>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 Dockerfile tốt</h3>
+      <p>Một Dockerfile chạy được thì dễ viết. Một Dockerfile tốt cần thêm năm thuộc tính: build nhanh nhờ cache, image nhỏ, không chạy bằng root, nhận tín hiệu tắt đúng, và không chứa secret. Đây là Dockerfile của API EAP, kèm giải thích từng quyết định:</p>
+      <pre><code># api/Dockerfile
+# syntax=docker/dockerfile:1
+
+# ---- Giai đoạn 1: build. Có devDependencies, TypeScript, công cụ build ----
+FROM node:24-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci                                   # layer này chỉ build lại khi lockfile đổi
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build &amp;&amp; npm prune --omit=dev   # biên dịch, rồi bỏ devDependencies
+
+# ---- Giai đoạn 2: chạy. Chỉ những gì cần để chạy ----
+FROM node:24-bookworm-slim
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY package.json ./
+# Code thuộc root và chỉ đọc với user chạy; chỉ thư mục dữ liệu là ghi được
+RUN mkdir -p /var/lib/eap/files /var/lib/eap/tmp &amp;&amp; chown -R node:node /var/lib/eap
+USER node
+EXPOSE 3000
+HEALTHCHECK --interval=15s --timeout=3s --retries=3 CMD ["node", "dist/healthcheck.js"]
+CMD ["node", "dist/server.js"]</code></pre>
+      <aside class="callout" data-kind="term" data-term="Multi-stage Build" data-vi="Build nhiều giai đoạn">
+        <p><strong>Build nhiều giai đoạn (multi-stage build)</strong> — kỹ thuật dùng nhiều lệnh <code>FROM</code> trong một Dockerfile. Các giai đoạn đầu chứa công cụ build. Giai đoạn cuối chỉ chép sang những sản phẩm cần để chạy. Image cuối cùng không chứa trình biên dịch, devDependencies hay mã nguồn chưa build, nên nhỏ hơn và có ít thứ để tấn công hơn.</p>
+      </aside>
+      <h4>Năm quyết định trong Dockerfile trên</h4>
+      <ol>
+        <li><b>Thứ tự layer theo tần suất thay đổi.</b> Lockfile hiếm khi đổi, code đổi ở mỗi commit. Chép <code>package.json</code> và <code>package-lock.json</code> rồi <code>npm ci</code> <em>trước</em> khi chép mã nguồn, thì layer <code>node_modules</code> được dùng lại ở hầu hết các lần build. Nếu viết <code>COPY . .</code> trước <code>npm ci</code>, mỗi thay đổi một dòng code làm cài lại toàn bộ dependency (Ví dụ 2).</li>
+        <li><b><code>npm ci</code>, không phải <code>npm install</code>.</b> <code>npm ci</code> cài đúng những gì trong lockfile và báo lỗi nếu lockfile lệch với <code>package.json</code>. Đây là điều kiện để build lặp lại được (Chương 1.3).</li>
+        <li><b>Không chạy bằng root.</b> Image chính thức của Node.js có sẵn user <code>node</code>. Code và <code>node_modules</code> thuộc root nên process không sửa được chính code của nó. Chỉ thư mục dữ liệu là ghi được. Đây là nguyên tắc đặc quyền tối thiểu của mục 3.1, áp dụng trong container.</li>
+        <li><b><code>CMD</code> ở dạng exec, tức mảng JSON.</b> Dạng <code>CMD node dist/server.js</code> (dạng shell) chạy lệnh qua <code>/bin/sh -c</code>. Theo tài liệu Docker, khi đó shell là process chính, và nó không chuyển tín hiệu cho process con. <code>docker stop</code> gửi SIGTERM tới shell, Node.js không nhận được, graceful shutdown của Chương 1.9 không chạy. Sau thời gian chờ, container bị SIGKILL với mã thoát 137.</li>
+        <li><b>HEALTHCHECK dùng chính Node.js.</b> Image <code>slim</code> không có <code>curl</code>. Một script nhỏ gọi <code>/health</code> là đủ, và tránh phải cài thêm công cụ vào image.</li>
+      </ol>
+      <aside class="callout" data-kind="foundation">
+        <p><b>PID 1 là một process đặc biệt.</b> Trong PID namespace của container, process đầu tiên có PID 1, và kernel đối xử với nó như process <code>init</code> của hệ thống. Có hai khác biệt:</p>
+        <ul>
+          <li>Tín hiệu mà PID 1 không tự đăng ký handler sẽ bị bỏ qua thay vì áp dụng hành vi mặc định.</li>
+          <li>PID 1 có trách nhiệm thu dọn các process con đã kết thúc (zombie).</li>
+        </ul>
+        <p>Tài liệu best practice của image Node.js chính thức lưu ý rằng Node.js không được thiết kế để làm PID 1. EAP đã tự xử lý SIGTERM (Chương 1.9) nên tắt có trật tự vẫn hoạt động. Nhưng nếu API khởi chạy process con, như công cụ <code>pdftotext</code>, thì cần một init thật. Cách đơn giản là <code>docker run --init</code> hoặc <code>init: true</code> trong Compose: Docker chạy một init nhỏ (tini) làm PID 1, init này chuyển tín hiệu cho process ứng dụng và thu dọn process con.</p>
+      </aside>
+      <h4>File <code>.dockerignore</code></h4>
+      <p><code>COPY</code> chỉ chép được những gì nằm trong <em>build context</em>, tức thư mục gửi cho Docker khi build. <code>.dockerignore</code> loại khỏi context những thứ không được phép hoặc không cần vào image:</p>
+      <pre><code># api/.dockerignore
+node_modules
+dist
+.git
+.env*
+*.log
+coverage</code></pre>
+      <p>Bỏ <code>.env*</code> là quan trọng nhất: nó ngăn file chứa secret trên máy dev vô tình đi vào image. Bỏ <code>node_modules</code> ngăn dependency build cho máy dev, có thể khác hệ điều hành và kiến trúc, lẫn vào image.</p>
+      <h4>Secret không bao giờ nằm trong image</h4>
+      <aside class="callout" data-kind="principle">
+        <p><b>Image là artifact có thể chia sẻ; secret thì không.</b> Image được đẩy lên registry, kéo về máy dev, lưu trong cache của CI. Mọi thứ nằm trong image, kể cả trong layer đã bị che, và kể cả giá trị của <code>ARG</code> hay <code>ENV</code> lúc build vốn hiện ra trong <code>docker history</code>, đều phải coi là công khai với bất kỳ ai tải được image. Secret được cấp <b>lúc chạy</b>: qua biến môi trường đọc từ file trên máy chủ, hoặc qua file secret gắn vào container. Nếu bước build cần secret, ví dụ token để tải package riêng, dùng cơ chế secret mount của BuildKit (<code>RUN --mount=type=secret</code>). Secret được gắn tạm cho đúng lệnh đó, và không đi vào layer nào.
+          <br><b>Ngoại lệ:</b> không có. Kể cả với registry riêng, vì quyền đọc registry thường rộng hơn quyền đọc secret.</p>
+      </aside>
+      <h4>Chọn base image</h4>
+      <table>
+        <thead><tr><th style="width:24%">Base image</th><th>Đặc điểm</th><th style="width:34%">Lưu ý</th></tr></thead>
+        <tbody>
+          <tr><td>Đầy đủ (<code>node:24-bookworm</code>)</td><td>Có công cụ build, nhiều thư viện hệ thống</td><td>Lớn; hợp cho giai đoạn build, không hợp cho giai đoạn chạy</td></tr>
+          <tr><td>Slim (<code>node:24-bookworm-slim</code>)</td><td>Debian rút gọn, có shell</td><td>Lựa chọn mặc định hợp lý; EAP dùng loại này</td></tr>
+          <tr><td>Alpine (<code>node:24-alpine</code>)</td><td>Rất nhỏ, dùng thư viện C musl thay vì glibc</td><td>Module native như Argon2 cần bản build cho musl; khác biệt nhỏ về hành vi DNS và hiệu năng</td></tr>
+          <tr><td>Distroless</td><td>Chỉ có runtime, không shell, không trình quản lý gói</td><td>Bề mặt tấn công nhỏ nhất; khó gỡ lỗi vì không có shell trong container</td></tr>
+        </tbody>
+      </table>
+      <p>Tag như <code>node:24-bookworm-slim</code> sẽ trỏ tới bản mới hơn khi có bản vá. Điều này tốt cho bảo mật nhưng làm build không hoàn toàn lặp lại được. Ghim theo digest (<code>node:24-bookworm-slim@sha256:…</code>) cho kết quả lặp lại tuyệt đối, nhưng phải có quy trình cập nhật digest định kỳ, thường bằng công cụ tự động mở pull request. Đây là cùng một đánh đổi với lockfile ở Chương 1.3: ổn định hay tự động nhận bản vá.</p>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 Docker Compose cho hệ nhiều thành phần</h3>
+      <p>EAP v0.1 có ba thành phần: Nginx phục vụ SPA và làm reverse proxy, API Node.js, và PostgreSQL. Docker Compose mô tả cả ba, cùng mạng, volume và secret của chúng, trong một file đặt trong repository:</p>
+      <pre><code># deploy/compose.yaml
+name: eap
+
+services:
+  web:                                         # Nginx: file tĩnh của SPA + reverse proxy + TLS
+    image: registry.example.com/eap/web:${EAP_VERSION:?chưa đặt EAP_VERSION}
+    ports:
+      - "80:80"
+      - "443:443"                              # service duy nhất publish port
+    volumes:
+      - certs:/etc/letsencrypt:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  api:
+    image: registry.example.com/eap/api:${EAP_VERSION:?chưa đặt EAP_VERSION}
+    env_file: /etc/eap/api.env                 # DATABASE_URL, SESSION_SECRET, LLM_API_KEY: không nằm trong repo
+    environment:
+      HOST: 0.0.0.0                            # nghe trong mạng của Compose (mục 3.4)
+      TRUST_PROXY: "1"                         # tin đúng một proxy phía trước: Nginx (Ví dụ 1)
+      FILE_STORAGE_PATH: /var/lib/eap/files
+      NODE_OPTIONS: --max-old-space-size=1024
+    volumes:
+      - eap-files:/var/lib/eap/files           # tài liệu đã tải lên phải sống qua mỗi lần deploy
+    depends_on:
+      postgres:
+        condition: service_healthy
+    init: true
+    stop_grace_period: 30s                     # ứng dụng tự thoát trong 25 s (Chương 1.9)
+    mem_limit: 1536m                           # tương đương MemoryMax của systemd
+    ulimits:
+      nofile: 65536
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-bookworm                # ghim major version: đổi major là nâng cấp dữ liệu
+    environment:
+      POSTGRES_USER: eap
+      POSTGRES_DB: eap
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    secrets:
+      - pg_password
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eap -d eap"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    stop_grace_period: 60s
+    restart: unless-stopped                    # không có "ports": chỉ API trong mạng nội bộ gọi được
+
+volumes:
+  pg-data:
+  eap-files:
+  certs:
+
+secrets:
+  pg_password:
+    file: /etc/eap/secrets/pg_password         # quyền 600 trên máy chủ</code></pre>
+      <p>Những điểm cần chú ý:</p>
+      <ul>
+        <li><b><code>depends_on</code> mặc định chỉ chờ container <em>được khởi động</em>, không chờ nó <em>sẵn sàng</em>.</b> PostgreSQL cần vài giây sau khi process chạy mới nhận kết nối. <code>condition: service_healthy</code> bắt Compose chờ tới khi healthcheck báo khỏe. Dù vậy, ứng dụng vẫn nên tự thử kết nối lại khi khởi động: database có thể khởi động lại lúc ứng dụng đang chạy, và khi đó không ai chờ hộ.</li>
+        <li><b><code>stop_grace_period</code> mặc định là 10 giây.</b> Đây là thời gian Compose chờ sau SIGTERM trước khi gửi SIGKILL, tương đương <code>TimeoutStopSec</code> của systemd. Hạn chót 25 giây của ứng dụng ở Chương 1.9 cần thời gian chờ lớn hơn, nên đặt 30 giây. PostgreSQL được 60 giây để kết thúc an toàn.</li>
+        <li><b>Mỗi giới hạn của systemd có một tương đương trong Compose:</b> <code>MemoryMax</code> thành <code>mem_limit</code>, <code>LimitNOFILE</code> thành <code>ulimits.nofile</code>, <code>Restart</code> thành <code>restart</code>. Ngân sách bộ nhớ của Chương 1.9 được giữ nguyên.</li>
+        <li><b>Secret không nằm trong file Compose.</b> File Compose nằm trong repository. Secret nằm trên máy chủ, với quyền 600, và được tham chiếu bằng đường dẫn. Image chính thức của PostgreSQL hỗ trợ đọc mật khẩu từ file qua các biến có hậu tố <code>_FILE</code>.</li>
+        <li><b><code>${EAP_VERSION:?…}</code></b> làm Compose báo lỗi nếu biến chưa được đặt, thay vì lặng lẽ dùng giá trị rỗng. Phiên bản cần deploy luôn phải được nêu tường minh (mục 3.7).</li>
+      </ul>
+      <h4>Reverse proxy và TLS trong container</h4>
+      <p>Vai trò của Nginx không đổi so với Chương 1.5 và 1.6: kết thúc TLS, phục vụ file tĩnh, chuyển <code>/api/</code> tới API. Chỉ địa chỉ upstream thay đổi, từ <code>127.0.0.1:3000</code> thành tên service:</p>
+      <pre><code># web/nginx/eap.conf (trích)
+resolver 127.0.0.11 valid=10s;                 # DNS nhúng của Docker
+location /api/ {
+  set $api_upstream http://api:3000;           # dùng biến để Nginx phân giải lại theo resolver
+  proxy_pass $api_upstream;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+}</code></pre>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Nginx phân giải tên upstream một lần khi nạp cấu hình.</b> Với <code>proxy_pass http://api:3000;</code> viết thẳng, Nginx tra DNS lúc khởi động và giữ địa chỉ IP đó. Khi container API được tạo lại trong lần deploy sau, nó có thể nhận IP mới, nhưng Nginx vẫn gửi tới IP cũ và trả 502 cho tới khi được nạp lại cấu hình (Câu 6). Dùng biến trong <code>proxy_pass</code> kèm <code>resolver</code> buộc Nginx phân giải lại theo thời hạn <code>valid</code>. Một số phiên bản Nginx gần đây còn hỗ trợ tham số <code>resolve</code> ngay trong khối <code>upstream</code>; hãy kiểm tra tài liệu của phiên bản bạn dùng. Một lựa chọn đơn giản khác là nạp lại Nginx (<code>nginx -s reload</code>) sau mỗi lần deploy API.</p>
+      </aside>
+      <p>Chứng chỉ TLS được gia hạn tự động bằng ACME (Chương 1.6). Trong Compose, một container certbot ghi chứng chỉ vào volume <code>certs</code> và trả lời thử thách HTTP-01 qua một thư mục webroot dùng chung với Nginx. Nginx đọc chứng chỉ từ volume ở chế độ chỉ đọc. Chứng chỉ nằm trong volume nên không mất khi container Nginx được tạo lại.</p>
+      <aside class="callout" data-kind="context">
+        <p><b>PostgreSQL trong container trên production.</b> Với EAP v0.1 chạy trên một máy, đặt PostgreSQL trong Compose là hợp lý: cấu hình được ghi lại, phiên bản được ghim, dữ liệu nằm trong volume. Nhưng container không thay thế được những gì một database production cần: sao lưu định kỳ và thử khôi phục, giám sát, nâng cấp major version có kế hoạch. Khi số tenant tăng, hoặc khi cần bản sao và khôi phục theo thời điểm, một dịch vụ database được quản lý thường rẻ hơn tổng công vận hành tự làm (Phần II, Chương 6.16). Quyết định này phụ thuộc quy mô và năng lực vận hành của đội, không có câu trả lời chung.</p>
+      </aside>
+    </div>
+
+    <!-- 3.7 -->
+    <div class="concept">
+      <h3>3.7 Deploy cơ bản và downtime</h3>
+      <p>Với image và file Compose, một lần deploy trở thành một chuỗi bước ngắn, lặp lại được:</p>
+      <pre><code># Trên máy build (sau này là CI, Chương 6.15)
+$ VERSION=$(git rev-parse --short HEAD)                 # ví dụ 3f9c2e1
+$ docker build -t registry.example.com/eap/api:$VERSION api/
+$ docker build -t registry.example.com/eap/web:$VERSION web/
+$ docker push registry.example.com/eap/api:$VERSION
+$ docker push registry.example.com/eap/web:$VERSION
+
+# Trên máy chủ
+$ export EAP_VERSION=3f9c2e1
+$ docker compose pull                                   # kéo image về trước, chưa dừng gì
+$ docker compose run --rm api node dist/migrate.js      # migration tương thích ngược (Chương 1.7)
+$ docker compose up -d                                  # thay container của service có image mới
+$ curl -fsS https://app.eap.example/health             # kiểm tra sau deploy; /health trả cả phiên bản</code></pre>
+      <aside class="callout" data-kind="term" data-term="Immutable Artifact" data-vi="Artifact bất biến">
+        <p><strong>Artifact bất biến (Immutable Artifact)</strong> — sản phẩm build được định danh duy nhất và không bao giờ bị thay đổi sau khi tạo. Muốn thay đổi thì build ra artifact mới với định danh mới. Image gắn tag theo commit (<code>api:3f9c2e1</code>) và không bao giờ bị gán lại là artifact bất biến. Tag <code>latest</code> thì không.</p>
+      </aside>
+      <p>Gắn tag theo commit cho ba lợi ích:</p>
+      <ul>
+        <li>Biết chính xác code nào đang chạy.</li>
+        <li>Cùng một image đi qua staging rồi lên production (Chương 1.12).</li>
+        <li>Rollback chỉ là deploy lại tag trước đó.</li>
+      </ul>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “<code>latest</code> là bản mới nhất đã ổn định.” <b>Thực tế:</b> <code>latest</code> chỉ là một tag như mọi tag khác, mặc định được gán cho lần build gần nhất không ghi tag. Nó không nói gì về độ ổn định, và trỏ tới image khác nhau ở những thời điểm khác nhau. Hai máy chủ kéo <code>latest</code> cách nhau một giờ có thể chạy hai phiên bản khác nhau.
+          <b>Hệ quả nếu hiểu sai:</b> không trả lời được câu “production đang chạy bản nào”, không rollback được vì không biết bản trước là gì, và môi trường khác nhau mà không ai biết.</p>
+      </aside>
+      <h4>Downtime khi deploy với một instance</h4>
+      <p><code>docker compose up -d</code> thay container của API theo trình tự:</p>
+      <ol>
+        <li>Gửi SIGTERM tới container cũ, chờ nó tắt có trật tự, tối đa 30 giây.</li>
+        <li>Xóa container cũ.</li>
+        <li>Tạo và khởi động container mới.</li>
+        <li>Chờ ứng dụng sẵn sàng.</li>
+      </ol>
+      <p>Trong khoảng từ lúc container cũ ngừng nhận kết nối tới lúc container mới sẵn sàng, Nginx không có upstream nào để chuyển request, nên trả 502. Với EAP, khoảng này thường vài giây, nhưng có thể tới hơn 30 giây nếu có stream SSE đang chạy. Đây là giới hạn đã nêu ở Chương 1.9: graceful shutdown không phải zero-downtime.</p>
+      <p>Giảm downtime theo thứ tự chi phí tăng dần:</p>
+      <ul>
+        <li><b>Kéo image trước</b> (<code>docker compose pull</code>), để thời gian tải không nằm trong khoảng gián đoạn.</li>
+        <li><b>Khởi động nhanh:</b> không làm việc nặng lúc khởi động, migration chạy riêng trước đó.</li>
+        <li><b>Deploy ngoài giờ cao điểm,</b> như EAP v0.1 đang làm.</li>
+        <li><b>Chạy hai bản cạnh nhau rồi chuyển lưu lượng (blue/green).</b> Khởi động container mới với tên khác, chờ nó khỏe, đổi upstream của Nginx rồi nạp lại cấu hình (Nginx nạp lại không cắt kết nối đang có), sau đó mới tắt container cũ. Cần thêm RAM cho hai bản cùng chạy.</li>
+        <li><b>Nhiều instance sau load balancer,</b> thay lần lượt từng instance (Chương 4.7). Đây là con đường chính khi EAP chạy hai instance.</li>
+      </ul>
+      <h4>Rollback</h4>
+      <p>Rollback ứng dụng là deploy lại tag trước: <code>EAP_VERSION=8a1d07b docker compose up -d</code>. Nhưng <b>image rollback được, dữ liệu thì không</b>. Nếu phiên bản mới đã chạy migration xóa một cột, phiên bản cũ sẽ lỗi khi đọc cột đó. Vì vậy, quy tắc mở rộng rồi thu hẹp (expand and contract) của Chương 1.7 là điều kiện để rollback an toàn:</p>
+      <ul>
+        <li>Migration chỉ thêm cấu trúc mới, để phiên bản cũ và mới cùng chạy được trên một schema.</li>
+        <li>Phần dọn dẹp chỉ làm ở một lần deploy sau, khi chắc chắn không cần quay lại.</li>
+      </ul>
+      <p>Migration chi tiết ở Chương 2.13.</p>
+      <aside class="callout" data-kind="principle">
+        <p><b>Mỗi lần deploy phải trả lời được ba câu hỏi trước khi bấm: deploy cái gì, kiểm tra thành công bằng gì, và quay lại bằng cách nào.</b> Deploy cái gì: một tag bất biến. Kiểm tra bằng gì: health check, vài request thử, chỉ số lỗi trong vài phút đầu. Quay lại thế nào: tag trước đó, và schema vẫn tương thích với nó.
+          <br><b>Ngoại lệ:</b> có những thay đổi không quay lại được bằng rollback, như migration dữ liệu phá hủy hay gửi email hàng loạt. Với chúng, cần kế hoạch riêng: sao lưu trước, chạy thử trên bản sao dữ liệu, có người duyệt.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 Máy ảo và container</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart BT
+  HW1["Phần cứng"] --> HV["Hypervisor"]
+  HV --> K1["Kernel của máy ảo 1"]
+  HV --> K2["Kernel của máy ảo 2"]
+  K1 --> A1["API EAP"]
+  K2 --> A2["PostgreSQL"]
+  HW2["Phần cứng"] --> HK["Một kernel của máy chủ<br/>namespaces · cgroups"]
+  HK --> C1["Container API EAP<br/>là các process"]
+  HK --> C2["Container PostgreSQL<br/>là các process"]
+  classDef k fill:#e8f0fe,stroke:#3b5bdb,color:#1d2026
+  class K1,K2,HK k
+      </pre>
+      <figcaption>Bên trái: mỗi máy ảo có kernel riêng trên phần cứng ảo. Bên phải: các container là process dùng chung một kernel, được cô lập bằng namespaces và giới hạn bằng cgroups.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Số kernel (các khối màu xanh) cho biết ranh giới cô lập nằm ở đâu. Với máy ảo, hai ứng dụng chỉ chung phần cứng ảo hóa, nên một lỗi kernel ở máy ảo này không chạm tới máy ảo kia. Với container, hai ứng dụng chung một kernel, nên nhẹ và nhanh hơn, nhưng an toàn của cả máy phụ thuộc vào kernel đó và vào cấu hình cô lập. Hai cách thường được kết hợp: container chạy bên trong máy ảo của nhà cung cấp cloud.</p>
+
+    <h3>4.2 Layer và cache khi chỉ sửa code</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  L1["FROM node:24-bookworm-slim<br/>dùng lại từ cache"]
+  L2["COPY package.json, package-lock.json<br/>không đổi: dùng lại"]
+  L3["RUN npm ci<br/>không đổi: dùng lại, tiết kiệm vài phút"]
+  L4["COPY src<br/>đổi một dòng code: build lại"]
+  L5["RUN npm run build<br/>build lại"]
+  L6["Image mới<br/>chỉ hai layer cuối là mới"]
+  L1 --> L2 --> L3 --> L4 --> L5 --> L6
+  classDef hit fill:#e6f4ea,stroke:#2b8a3e,color:#1d2026
+  classDef miss fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  class L1,L2,L3 hit
+  class L4,L5 miss
+      </pre>
+      <figcaption>Layer xanh lá được dùng lại từ cache, layer vàng phải build lại. Cache bị phá từ layer đầu tiên có đầu vào thay đổi trở xuống.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Cache của Docker là một chuỗi: một layer chỉ được dùng lại khi mọi layer phía trên nó cũng được dùng lại. Vì vậy thứ tự lệnh quyết định thời gian build. Đặt thứ ít thay đổi lên trên, thứ hay thay đổi xuống dưới. Nếu <code>COPY src</code> đứng trước <code>RUN npm ci</code>, mỗi lần sửa code đều cài lại toàn bộ dependency. Kích thước của các layer mới cũng quyết định lượng dữ liệu phải đẩy lên registry và kéo về máy chủ ở mỗi lần deploy.</p>
+
+    <h3>4.3 EAP v0.1 trong Docker Compose</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  NET["Internet"] -- "443, 80" --> W["web · Nginx<br/>TLS, file tĩnh SPA, proxy /api/"]
+  W -- "http://api:3000" --> A["api · Node.js<br/>nghe 0.0.0.0:3000, không publish"]
+  A -- "postgres:5432" --> P["postgres<br/>không publish"]
+  W --- V1[("volume certs")]
+  A --- V2[("volume eap-files")]
+  P --- V3[("volume pg-data")]
+  S["/etc/eap trên máy chủ<br/>api.env, pg_password"] -.-> A
+  S -.-> P
+  classDef pub fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  class W pub
+      </pre>
+      <figcaption>Chỉ một service có cửa ra Internet (màu vàng). Các service gọi nhau bằng tên trong mạng riêng của Compose. Dữ liệu cần sống qua deploy nằm trong volume; secret nằm trên máy chủ, ngoài repository và ngoài image.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Sơ đồ là phiên bản container của sơ đồ mạng ở Chương 1.5, với cùng các nguyên tắc: một điểm vào duy nhất, database không bao giờ lộ ra ngoài, mỗi thành phần chỉ nghe ở nơi cần nghe. Có ba loại thứ được tách bạch: code và runtime nằm trong image, dữ liệu nằm trong volume, cấu hình và secret nằm trên máy chủ. Mỗi loại có vòng đời, cách sao lưu và cách thay đổi riêng.</p>
+
+    <h3>4.4 Một lần deploy và đường quay lại</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  participant B as Máy build
+  participant R as Registry
+  participant H as Máy chủ
+  participant O as Container API cũ
+  participant N as Container API mới
+  B->>R: push api:3f9c2e1
+  H->>R: compose pull
+  H->>H: chạy migration tương thích ngược
+  H->>O: SIGTERM, chờ tối đa 30 giây
+  O-->>H: thoát mã 0
+  Note over H: khoảng gián đoạn, Nginx trả 502
+  H->>N: khởi động từ image mới
+  N-->>H: healthcheck khỏe
+  H->>N: kiểm tra /health và chỉ số lỗi
+  Note over H,N: lỗi thì deploy lại tag trước 8a1d07b
+      </pre>
+      <figcaption>Image được kéo về trước, migration chạy trước, nên khoảng gián đoạn chỉ còn thời gian tắt container cũ và khởi động container mới. Đường quay lại là deploy lại một tag đã biết.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Thứ tự các bước nhằm thu nhỏ khoảng gián đoạn và giữ đường lui. Kéo image trước, vì mạng chậm không nên kéo dài thời gian dịch vụ ngừng. Chạy migration khi phiên bản cũ vẫn đang phục vụ, vì nó tương thích ngược. Kiểm tra sau deploy bằng số liệu, không chỉ bằng việc container “đang chạy”. Rollback dùng đúng quy trình này với tag cũ, nên được thực hành ở mỗi lần deploy.</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — EAP: container hóa v0.1 bằng Docker Compose</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> Sau câu chuyện máy chủ thứ hai, đội quyết định container hóa EAP v0.1: ba service web, api, postgres như mục 3.6, image gắn tag theo commit, file Compose và cấu hình Nginx nằm trong repository, secret nằm trong <code>/etc/eap</code> trên máy chủ. Trước khi chuyển production, đội chạy bản container trên staging và deploy thử nhiều lần. Lần nào cũng phát hiện một vấn đề mới.</p>
+    </aside>
+    <p><b>Vấn đề 1 — Mọi request API trả 502.</b> Log lỗi của Nginx:</p>
+    <pre><code>connect() failed (111: Connection refused) while connecting to upstream,
+upstream: "http://172.18.0.3:3000/api/v1/knowledge-bases"</code></pre>
+    <p>Container API đang chạy, healthcheck bên trong container báo khỏe. Nguyên nhân: <code>server.ts</code> vẫn gọi <code>app.listen(3000, "127.0.0.1")</code> như Chương 1.5. Trong container, đó là loopback riêng của container API. Healthcheck chạy <em>bên trong</em> container nên gọi được, Nginx ở container khác thì không. Sửa: địa chỉ nghe trở thành cấu hình, không còn viết cứng.</p>
+    <pre><code>// api/src/config.ts (trích)
+host: env.HOST ?? "127.0.0.1",                           // không có container: chỉ loopback (Chương 1.5)
+trustProxy: parseTrustProxy(env.TRUST_PROXY ?? "loopback"),
+
+// api/src/server.ts
+const server = app.listen(config.port, config.host);</code></pre>
+    <p><b>Vấn đề 2 — Đăng nhập “thành công” nhưng request tiếp theo trả 401.</b> Phản hồi đăng nhập là 200, nhưng không có <code>Set-Cookie</code>. Nguyên nhân nằm ở hai cấu hình của Chương 1.8:</p>
+    <ul>
+      <li>Cookie session có thuộc tính <code>secure: true</code>, và express-session chỉ đặt cookie <code>Secure</code> khi Express xác định request đi qua HTTPS.</li>
+      <li>Express xác định điều đó qua header <code>X-Forwarded-Proto</code>, nhưng chỉ tin header này khi request tới từ một proxy được tin cậy. Cấu hình <code>trust proxy = loopback</code> chỉ tin Nginx khi Nginx gọi từ <code>127.0.0.1</code>.</li>
+    </ul>
+    <p>Giờ Nginx gọi từ <code>172.18.0.2</code>, nên Express coi request là HTTP thường và không đặt cookie. Sửa: <code>TRUST_PROXY=1</code>, tức tin đúng một proxy đứng ngay phía trước.</p>
+    <p>Cấu hình này an toàn <em>vì</em> port 3000 của API không được publish, nên chỉ Nginx gọi được tới API. Nếu một ngày ai đó publish port API, client có thể tự gửi <code>X-Forwarded-For</code> giả. Khi đó giới hạn đăng nhập theo IP (Chương 6.10) và địa chỉ IP trong audit log đều bị qua mặt. Đội ghi điều kiện này vào ADR, cạnh cấu hình.</p>
+    <p><b>Vấn đề 3 — Tài liệu biến mất sau lần deploy thứ hai.</b> Bản nháp đầu tiên của file Compose quên volume <code>eap-files</code>. Tài liệu được ghi vào layer ghi được của container API, và mất khi container được tạo lại ở lần deploy sau. Database vẫn còn các hàng <code>documents</code> và <code>chunks</code>, nên chat vẫn trả lời được dựa trên văn bản đã trích. Nhưng nút “xem tài liệu gốc” trả 404. Lỗi này chỉ lộ ra vì đội cố ý deploy hai lần trên staging. Sau đó, “deploy hai lần, rồi kiểm tra dữ liệu còn nguyên” được đưa vào checklist.</p>
+    <p><b>Vấn đề 4 — Sau mỗi lần deploy API, Nginx trả 502 trong vài phút.</b> Container API mới nhận IP khác, nhưng Nginx vẫn giữ IP đã phân giải lúc nó khởi động (mục 3.6). Sửa: dùng <code>resolver 127.0.0.11</code> và biến trong <code>proxy_pass</code>.</p>
+    <p><b>Phát hiện thêm khi chạy một tuần:</b> ổ đĩa staging đầy dần. Driver log mặc định của Docker (<code>json-file</code>) ghi stdout của container ra file và mặc định không xoay vòng. API ghi log JSON khá nhiều. Đội thêm giới hạn cho mọi service:</p>
+    <pre><code>    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"</code></pre>
+    <p><b>Đối chiếu với cách vận hành bằng systemd.</b> Mọi quyết định của Chương 1.9 được giữ lại, chỉ đổi chỗ khai báo:</p>
+    <table>
+      <thead><tr><th>Chương 1.9 (systemd)</th><th>Chương 1.11 (Compose)</th></tr></thead>
+      <tbody>
+        <tr><td><code>User=eap</code></td><td><code>USER node</code> trong Dockerfile</td></tr>
+        <tr><td><code>MemoryMax=1536M</code></td><td><code>mem_limit: 1536m</code></td></tr>
+        <tr><td><code>LimitNOFILE=65536</code></td><td><code>ulimits.nofile: 65536</code></td></tr>
+        <tr><td><code>TimeoutStopSec=30</code></td><td><code>stop_grace_period: 30s</code></td></tr>
+        <tr><td><code>Restart=on-failure</code></td><td><code>restart: unless-stopped</code></td></tr>
+        <tr><td><code>Environment=NODE_OPTIONS=…</code></td><td><code>environment</code>, <code>env_file</code></td></tr>
+        <tr><td>Thư mục <code>/var/lib/eap/files</code></td><td>Volume <code>eap-files</code></td></tr>
+        <tr><td><code>journalctl -u eap-api</code></td><td><code>docker compose logs api</code></td></tr>
+      </tbody>
+    </table>
+    <p><b>Những gì vẫn nằm ngoài container.</b> Docker Engine là một service systemd trên máy chủ, và phải được bật tự khởi động. Còn lại trên máy chủ:</p>
+    <ul>
+      <li>Firewall.</li>
+      <li>Sao lưu volume <code>pg-data</code> và <code>eap-files</code>: một job <code>pg_dump</code> hằng đêm và sao chép file tài liệu ra nơi khác, kèm thử khôi phục hằng tháng.</li>
+      <li>Dọn image cũ: giữ 5 phiên bản gần nhất để rollback, xóa phần còn lại.</li>
+    </ul>
+    <p><b>Kết quả.</b> Dựng máy chủ ở khu vực thứ hai giờ gồm: cài Docker, đặt firewall, chép <code>/etc/eap</code>, chạy <code>docker compose up -d</code> với cùng tag đang chạy ở khu vực thứ nhất. Mất khoảng một giờ, phần lớn là chờ cấp chứng chỉ và khôi phục dữ liệu mẫu. Cả ba khác biệt trong câu chuyện mở đầu không thể xảy ra nữa:</p>
+    <ul>
+      <li><b>Múi giờ</b> không còn phụ thuộc máy: mọi container chạy theo UTC, và lịch gửi email được tính theo múi giờ của từng tenant ngay trong code.</li>
+      <li><b>Giới hạn fd</b> nằm trong file Compose.</li>
+      <li><b>Dependency</b> nằm trong image đã build.</li>
+    </ul>
+    <p>Ba vấn đề còn lại, mỗi cái thuộc một chương sau:</p>
+    <ul>
+      <li>Deploy vẫn gián đoạn vài giây (Chương 4.7).</li>
+      <li>Build và deploy vẫn chạy tay (Chương 6.15).</li>
+      <li>Staging và production chưa có quy trình rõ ràng về cấu hình và dữ liệu (Chương 1.12).</li>
+    </ul>
+
+    <h3>Ví dụ 2 — E-commerce: image 1,4 GB và khóa API bị lộ</h3>
+    <p><b>Bối cảnh.</b> Đội backend của một cửa hàng trực tuyến viết Dockerfile đầu tiên:</p>
+    <pre><code>FROM node:latest
+WORKDIR /app
+COPY . .
+RUN npm install &amp;&amp; npm run build
+CMD npm start</code></pre>
+    <p><b>Triệu chứng 1 — chậm và nặng.</b> Image nặng khoảng 1,4 GB: base image đầy đủ, devDependencies, mã nguồn, cả thư mục <code>.git</code>. Mỗi lần sửa một dòng code, build mất 12 phút, vì <code>COPY . .</code> đứng trước <code>npm install</code> nên mọi thay đổi đều phá cache của bước cài dependency. Deploy chậm, vì mỗi lần máy chủ phải kéo về hàng trăm MB layer mới. (Số liệu minh họa.)</p>
+    <p><b>Triệu chứng 2 — sự cố bảo mật.</b> Không có <code>.dockerignore</code>, nên file <code>.env</code> trên máy của kỹ sư build, chứa khóa API thật của cổng thanh toán, được chép vào image. Một kỹ sư đẩy thử image lên một repository công khai trên registry để chia sẻ với đồng nghiệp. Vài giờ sau, cổng thanh toán gửi cảnh báo: khóa của họ xuất hiện ở nơi công khai.</p>
+    <p><b>Xử lý sự cố, theo đúng thứ tự:</b></p>
+    <ol>
+      <li><b>Thu hồi và cấp lại khóa ngay lập tức.</b> Xóa image khỏi registry là không đủ, vì nó có thể đã bị kéo về hoặc lưu trong cache ở nơi khác. Một secret đã lộ thì phải coi như đã bị lấy.</li>
+      <li>Rà soát nhật ký sử dụng khóa trong khoảng thời gian bị lộ.</li>
+      <li>Sửa gốc rễ: thêm <code>.dockerignore</code>; secret chỉ cấp lúc chạy; bật quét secret cho image và repository trong quy trình build.</li>
+    </ol>
+    <p><b>Dockerfile sau khi sửa</b> theo mẫu ở mục 3.5: multi-stage, base <code>slim</code> có ghim phiên bản, chép lockfile trước, <code>npm ci</code>, user không phải root, <code>CMD</code> dạng exec. Image còn khoảng 200 MB. Build khi chỉ sửa code còn khoảng 40 giây. (Số liệu minh họa.)</p>
+    <p><b>Bài học.</b> Một Dockerfile ngây thơ vừa chậm vừa nguy hiểm, và hai vấn đề có chung một gốc: không kiểm soát những gì đi vào image. Mọi thứ trong build context đều có thể đi vào image, và mọi thứ trong image đều có thể ra khỏi công ty.</p>
+
+    <h3>Ví dụ 3 — Hệ thống xác thực: quyền trên volume và port bị lộ</h3>
+    <p><b>Sự cố 1 — EACCES sau khi bỏ quyền root.</b> Dịch vụ xác thực chuyển sang chạy bằng user không phải root, UID 1000, theo khuyến nghị bảo mật. Ngay sau deploy, dịch vụ không khởi động được:</p>
+    <pre><code>Error: EACCES: permission denied, open '/data/keys/jwks-cache.json'</code></pre>
+    <p><code>/data</code> là bind mount của thư mục <code>/srv/auth/data</code> trên máy chủ, do root sở hữu từ thời container còn chạy bằng root. Kernel không biết gì về “bên trong” hay “bên ngoài” container: nó chỉ so UID 1000 của process với UID 0 của thư mục, và từ chối.</p>
+    <p>Hai cách sửa “nhanh” mà đội đã cân nhắc rồi loại bỏ:</p>
+    <ul>
+      <li>Quay lại chạy bằng root: mất toàn bộ lợi ích của thay đổi.</li>
+      <li><code>chmod 777</code> thư mục: mọi process trên máy chủ đều đọc ghi được khóa.</li>
+    </ul>
+    <p>Cách sửa đúng: đổi chủ sở hữu thư mục trên máy chủ sang đúng UID mà container dùng (<code>chown -R 1000:1000 /srv/auth/data</code>), với quyền 700. Một lựa chọn khác là dùng named volume. Khi container đầu tiên gắn một named volume còn trống, Docker chép nội dung và quyền sở hữu của thư mục tương ứng trong image vào volume, nên quyền khớp với user trong image ngay từ đầu.</p>
+    <p><b>Sự cố 2 — PostgreSQL lộ ra Internet.</b> File Compose của môi trường dev có <code>ports: ["5432:5432"]</code> để kỹ sư dùng công cụ quản trị database trên máy mình. File này được chép nguyên sang máy chủ production có IP công khai. Kỹ sư vận hành yên tâm vì ufw đã chặn port 5432. Một đợt quét bảo mật bên ngoài phát hiện port 5432 mở. Log của PostgreSQL có hàng nghìn lần thử đăng nhập từ các địa chỉ lạ mỗi ngày. Nguyên nhân như mục 3.4: port đã publish đi vòng qua ufw.</p>
+    <p>Sửa:</p>
+    <ul>
+      <li>Bỏ <code>ports</code> của PostgreSQL trên production.</li>
+      <li>Truy cập quản trị qua đường hầm SSH tới máy chủ, hoặc publish trên <code>127.0.0.1</code> nếu thật sự cần.</li>
+      <li>Đổi mật khẩu database.</li>
+      <li>Kiểm tra lại từ một mạng bên ngoài, không chỉ đọc cấu hình firewall.</li>
+    </ul>
+    <p><b>Bài học.</b> Container không làm thay đổi các quy tắc của Linux và của mạng: quyền file vẫn là UID, firewall vẫn là các luật iptables. Nó chỉ thêm một lớp có thể làm sai lệch trực giác của người vận hành. Kiểm chứng bằng cách thử từ bên ngoài, không bằng cách đọc cấu hình.</p>
+
+    <h3>Ví dụ 4 — Floor Map kiosk: khi container không phải câu trả lời</h3>
+    <p><b>Bối cảnh.</b> Hệ thống có 40 kiosk (Chương 1.2), mỗi kiosk là một máy tính nhỏ chạy Linux, hiển thị ứng dụng web toàn màn hình, có màn hình cảm ứng. Sau khi thấy đội backend container hóa thành công, một đề xuất được đưa ra: cài Docker lên mọi kiosk và deploy ứng dụng kiosk dưới dạng container.</p>
+    <p><b>Phân tích.</b> Vấn đề thật của các kiosk là:</p>
+    <ul>
+      <li>Hệ điều hành và trình duyệt trên các máy dần khác nhau.</li>
+      <li>Cập nhật từ xa đôi khi hỏng giữa chừng vì mất điện, làm kiosk không khởi động được (Chương 1.9).</li>
+      <li>Không có cách quay lại bản trước.</li>
+    </ul>
+    <p>Container hóa ứng dụng giao diện không giải quyết được những điều này. Trình duyệt trong container cần truy cập GPU, màn hình và thiết bị cảm ứng của máy chủ, tức phải mở nhiều lỗ trên chính ranh giới cô lập. Hệ điều hành bên dưới, nơi phần lớn trôi lệch xảy ra, vẫn được cập nhật bằng tay.</p>
+    <aside class="callout" data-kind="context">
+      <p>Giải pháp phù hợp hơn áp dụng cùng nguyên lý “artifact bất biến, có phiên bản, quay lại được”, nhưng ở mức toàn bộ hệ điều hành. Kiosk chạy một image hệ điều hành chỉ đọc, gồm hệ điều hành, trình duyệt và ứng dụng. Máy có hai phân vùng hệ thống A và B. Bản cập nhật được ghi vào phân vùng không dùng, máy khởi động sang đó, và nếu khởi động thất bại thì tự quay về phân vùng cũ. Nhiều công cụ cập nhật cho thiết bị nhúng hoạt động theo cách này. Container vẫn có chỗ trong hệ thống kiosk: dịch vụ đồng bộ dữ liệu bản đồ ở phía máy chủ. Nguyên lý là chung, công cụ thì tùy nơi chạy.</p>
+    </aside>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Đánh giá cách triển khai EAP sau chương này: <b>ba service trong Docker Compose trên một máy chủ, image gắn tag theo commit, dữ liệu trong volume, secret trên máy chủ, deploy và rollback bằng vài lệnh</b>.</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Môi trường chạy được mô tả bằng file trong repository, review được như code; trôi lệch cấu hình gần như biến mất.</li>
+          <li>Dựng máy chủ mới hay dựng lại sau sự cố mất khoảng một giờ thay vì hai ngày.</li>
+          <li>Biết chính xác phiên bản nào đang chạy; rollback là deploy lại một tag.</li>
+          <li>Máy dev chạy được cùng image và cùng file Compose (với cấu hình khác), nên khác biệt giữa môi trường giảm mạnh.</li>
+          <li>Giới hạn tài nguyên và tắt có trật tự của Chương 1.9 được giữ nguyên, chỉ đổi chỗ khai báo.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Thêm một lớp để học và gỡ lỗi: mạng của Docker, quyền trên volume, PID 1, log driver.</li>
+          <li>Vẫn một máy chủ, một instance: deploy vẫn gián đoạn vài giây; máy chủ vẫn là điểm lỗi đơn lẻ.</li>
+          <li>Build và deploy vẫn chạy tay, dễ sai bước.</li>
+          <li>Cần thêm việc vận hành: registry, dọn image cũ, giới hạn log, cập nhật base image.</li>
+          <li>Cô lập giữa các container yếu hơn máy ảo; không đủ cho code không tin cậy.</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>Một máy, không tự phục hồi khi máy chết, không tự cân bằng giữa nhiều máy. Đó là phần việc của orchestrator (Chương 6.16).</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Thấp tới trung bình: hai Dockerfile, một file Compose, một registry, sửa vài cấu hình của ứng dụng.</td></tr>
+        <tr><td>Độ phức tạp</td><td>Trung bình; phần khó là những khác biệt nhỏ về mạng và quyền, đã gặp ở Ví dụ 1 và 3.</td></tr>
+        <tr><td>Khả năng mở rộng quy mô</td><td>Sẵn sàng cho nhiều instance: API stateless, cấu hình qua biến môi trường, image dùng được ở mọi nơi.</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Tốt hơn hẳn cài tay, với điều kiện cập nhật base image định kỳ và quy trình deploy được ghi lại.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 Cách chạy service trên máy chủ</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>systemd trên máy chủ cài tay</th><th>Container + Compose</th><th>Orchestrator (Kubernetes…)</th></tr></thead>
+      <tbody>
+        <tr><td>Lặp lại được</td><td>Thấp, phụ thuộc người cài</td><td>Cao trong phạm vi một máy</td><td>Cao trên nhiều máy</td></tr>
+        <tr><td>Tự phục hồi khi máy chết</td><td>Không</td><td>Không</td><td>Có, chuyển sang máy khác</td></tr>
+        <tr><td>Deploy không gián đoạn</td><td>Khó</td><td>Làm được với blue/green thủ công</td><td>Có sẵn (rolling update)</td></tr>
+        <tr><td>Chi phí học và vận hành</td><td>Thấp</td><td>Trung bình</td><td>Cao</td></tr>
+        <tr><td>Phù hợp khi</td><td>Một máy, thay đổi hiếm, đội nhỏ có kinh nghiệm Linux</td><td>Một vài máy, đội nhỏ, cần lặp lại được</td><td>Nhiều service, nhiều máy, cần tự phục hồi</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="opinion">
+      <p>Với EAP ở giai đoạn pilot, Compose là điểm cân bằng tốt: phần lớn lợi ích của container với rất ít hạ tầng mới. Tôi không khuyên nhảy thẳng lên Kubernetes cho một đội 6 người với một máy chủ. Chi phí vận hành cụm sẽ lớn hơn lợi ích, khi chưa có nhu cầu tự phục hồi hay nhiều máy. Khi EAP cần chạy nhiều instance trên nhiều máy (Phần IV), câu hỏi này cần được đặt lại với số liệu.</p>
+    </aside>
+
+    <h3>7.2 Ghim base image</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Tag chung (<code>node:24-bookworm-slim</code>)</th><th>Digest (<code>…@sha256:…</code>)</th></tr></thead>
+      <tbody>
+        <tr><td>Build lặp lại được</td><td>Không hoàn toàn: tag di chuyển khi có bản mới</td><td>Tuyệt đối</td></tr>
+        <tr><td>Nhận bản vá bảo mật</td><td>Tự động ở lần build sau</td><td>Chỉ khi cập nhật digest</td></tr>
+        <tr><td>Công sức</td><td>Thấp</td><td>Cần công cụ tự mở pull request cập nhật</td></tr>
+        <tr><td>Phù hợp khi</td><td>Đội nhỏ, chưa có tự động hóa cập nhật</td><td>Có pipeline và công cụ cập nhật dependency</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.3 Named volume hay bind mount</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Named volume</th><th>Bind mount</th></tr></thead>
+      <tbody>
+        <tr><td>Ai quản lý vị trí</td><td>Docker</td><td>Người vận hành chọn đường dẫn</td></tr>
+        <tr><td>Quyền sở hữu ban đầu</td><td>Lấy từ image khi volume còn trống</td><td>Theo thư mục trên máy chủ; dễ lệch UID (Ví dụ 3)</td></tr>
+        <tr><td>Sao lưu bằng công cụ của máy chủ</td><td>Phải biết đường dẫn nội bộ, hoặc sao lưu qua container</td><td>Dễ, đường dẫn rõ ràng</td></tr>
+        <tr><td>Phù hợp khi</td><td>Dữ liệu của service: database, file tải lên</td><td>Cấu hình và secret từ máy chủ; mã nguồn khi phát triển trên máy dev</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: Chép toàn bộ mã nguồn trước khi cài dependency</h3>
+    <p><b>Biểu hiện:</b> <code>COPY . .</code> rồi <code>RUN npm install</code>. <b>Vì sao sai:</b> mỗi thay đổi code phá cache của bước cài dependency; <code>npm install</code> không bám lockfile chặt. <b>Hậu quả:</b> build chậm, image không lặp lại được. <b>Cách tránh:</b> chép lockfile trước, <code>npm ci</code>, rồi mới chép mã nguồn; có <code>.dockerignore</code>.</p>
+
+    <h3>Sai lầm 2: Đưa secret vào image</h3>
+    <p><b>Biểu hiện:</b> <code>.env</code> lọt vào build context; <code>ENV API_KEY=…</code> hay <code>ARG</code> chứa secret trong Dockerfile; xóa file secret ở layer sau và tin là đã sạch. <b>Vì sao sai:</b> image và lịch sử của nó là công khai với ai tải được image. <b>Hậu quả:</b> lộ secret, phải thu hồi và điều tra (Ví dụ 2). <b>Cách tránh:</b> secret chỉ cấp lúc chạy; dùng secret mount của BuildKit khi build cần; quét secret tự động.</p>
+
+    <h3>Sai lầm 3: Chạy container bằng root</h3>
+    <p><b>Biểu hiện:</b> không có <code>USER</code> trong Dockerfile; khi gặp lỗi quyền thì quay lại root hoặc <code>chmod 777</code>. <b>Vì sao sai:</b> root trong container là UID 0 với kernel; một lỗ hổng trong ứng dụng có thêm nhiều quyền để khai thác. <b>Hậu quả:</b> phạm vi thiệt hại khi bị tấn công lớn hơn nhiều. <b>Cách tránh:</b> user không đặc quyền; code chỉ đọc; chỉ thư mục dữ liệu ghi được; sửa quyền sở hữu thay vì nới quyền.</p>
+
+    <h3>Sai lầm 4: Không để tín hiệu tới được ứng dụng</h3>
+    <p><b>Biểu hiện:</b> <code>CMD</code> dạng shell; <code>stop_grace_period</code> mặc định 10 giây trong khi ứng dụng cần 25 giây để tắt. <b>Vì sao sai:</b> shell không chuyển SIGTERM; Compose gửi SIGKILL khi hết thời gian chờ. <b>Hậu quả:</b> mọi lần deploy đều cắt ngang request; mã thoát 137 (Câu 7). <b>Cách tránh:</b> <code>CMD</code> dạng exec; <code>init: true</code> khi có process con; thời gian chờ lớn hơn hạn chót của ứng dụng.</p>
+
+    <h3>Sai lầm 5: Để dữ liệu trong container</h3>
+    <p><b>Biểu hiện:</b> database hoặc file tải lên không có volume. <b>Vì sao sai:</b> layer ghi được mất khi container bị tạo lại. <b>Hậu quả:</b> mất dữ liệu ở lần deploy thứ hai (Ví dụ 1). <b>Cách tránh:</b> liệt kê mọi đường dẫn ứng dụng ghi vào; mỗi đường dẫn hoặc là volume, hoặc được chấp nhận là tạm thời; deploy hai lần trên staging để kiểm chứng.</p>
+
+    <h3>Sai lầm 6: Publish port không cần thiết</h3>
+    <p><b>Biểu hiện:</b> mọi service đều có <code>ports</code>, kể cả database; file Compose của dev được dùng cho production. <b>Vì sao sai:</b> port đã publish mở trên mọi địa chỉ của máy chủ và đi vòng qua ufw. <b>Hậu quả:</b> database lộ ra Internet (Ví dụ 3). <b>Cách tránh:</b> chỉ điểm vào duy nhất publish port; các service gọi nhau bằng tên trong mạng nội bộ; nếu cần thì publish trên <code>127.0.0.1</code>; kiểm tra từ bên ngoài.</p>
+
+    <h3>Sai lầm 7: Deploy bằng tag thay đổi được hoặc build ngay trên máy chủ</h3>
+    <p><b>Biểu hiện:</b> <code>image: eap/api:latest</code>; <code>git pull &amp;&amp; docker compose build</code> trên production. <b>Vì sao sai:</b> không biết bản nào đang chạy; mỗi máy có thể build ra kết quả khác nhau. <b>Hậu quả:</b> không rollback được; staging và production không chạy cùng artifact. <b>Cách tránh:</b> build một lần, gắn tag bất biến theo commit, đẩy lên registry, máy chủ chỉ kéo về.</p>
+
+    <h3>Sai lầm 8: Tin rằng <code>depends_on</code> nghĩa là đã sẵn sàng</h3>
+    <p><b>Biểu hiện:</b> API lỗi kết nối database ở mỗi lần khởi động máy chủ, rồi tự hết sau khi khởi động lại. <b>Vì sao sai:</b> <code>depends_on</code> mặc định chỉ chờ container khởi động, không chờ database nhận kết nối. <b>Hậu quả:</b> lỗi ngẫu nhiên lúc khởi động, khó tái hiện. <b>Cách tránh:</b> healthcheck kèm <code>condition: service_healthy</code>; ứng dụng tự thử kết nối lại có giới hạn khi khởi động.</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Với kernel Linux, một container thực chất là gì? Namespaces và cgroups mỗi thứ đóng vai trò gì? Vì sao từ máy chủ có thể dùng <code>ps</code>, <code>/proc</code> và <code>dmesg</code> để chẩn đoán process trong container?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt image, container và volume theo vòng đời và nơi lưu dữ liệu. Phân biệt tag và digest. Vì sao deploy production nên dùng tag theo commit thay vì <code>latest</code>?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> So sánh máy ảo và container về ranh giới cô lập, thời gian khởi động và khả năng chạy hệ điều hành khác. Nêu một tình huống mà máy ảo là lựa chọn đúng hơn container.</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Giải thích cơ chế cache layer khi build. Vì sao thứ tự <code>COPY</code> và <code>RUN</code> quyết định thời gian build? Vì sao một file secret bị xóa ở layer sau vẫn bị lộ?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao API của EAP phải nghe <code>0.0.0.0</code> trong container, mà vẫn không lộ ra Internet? Vì sao publish port 5432 của PostgreSQL lại nguy hiểm, kể cả khi ufw đang chặn port đó?</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Sau mỗi lần <code>docker compose up -d</code> với phiên bản API mới, người dùng gặp lỗi 502 trong khoảng hai phút, dù healthcheck của container API báo khỏe chỉ sau 10 giây. Phân tích các nguyên nhân có thể và cách kiểm chứng từng nguyên nhân.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> <code>docker compose stop api</code> lần nào cũng mất đúng 10 giây, log ứng dụng không bao giờ có dòng “SIGTERM received”, và <code>docker inspect</code> cho mã thoát 137. Dockerfile kết thúc bằng <code>CMD node dist/server.js</code>. Chẩn đoán và sửa.</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Một đồng nghiệp đề xuất tự động hóa deploy cho EAP: “Đặt image là <code>eap/api:latest</code>, chạy thêm một container tự kiểm tra registry mỗi 5 phút và tự cập nhật khi có image mới. Như vậy cứ push là lên production.” Đánh giá đề xuất này.</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p>Với kernel, container là một hoặc một nhóm process bình thường, được tạo với một bộ namespace riêng, nằm trong một cgroup riêng, và có thư mục gốc là hệ thống file của image.</p>
+        <ul>
+          <li><b>Namespaces</b> quyết định process <em>thấy</em> gì: cây process riêng (PID 1 của riêng nó), mạng riêng, cây thư mục riêng, hostname riêng.</li>
+          <li><b>cgroups</b> quyết định nó <em>dùng được</em> bao nhiêu: bộ nhớ, CPU, I/O.</li>
+        </ul>
+        <p>Vì vẫn là process trên cùng kernel, từ máy chủ thấy được nó với PID của máy chủ. <code>/proc/&lt;pid&gt;</code> có giới hạn và fd của nó. OOM killer ghi vào <code>dmesg</code> khi giết nó. Mọi công cụ của Chương 1.9 đều dùng được.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <ul>
+          <li><b>Image:</b> bất biến, chỉ đọc, lưu ở registry và cache của máy. Dùng để tạo container.</li>
+          <li><b>Container:</b> một lần chạy của image, có layer ghi được riêng. Mọi thứ ghi ngoài volume mất khi container bị xóa.</li>
+          <li><b>Volume:</b> lưu trữ nằm ngoài vòng đời container, sống qua mọi lần tạo lại.</li>
+        </ul>
+        <p><b>Digest</b> là mã băm nội dung, bất biến và duy nhất. <b>Tag</b> là cái tên trỏ tới một digest, có thể bị gán lại.</p>
+        <p>Tag theo commit, nếu được quy ước không bao giờ gán lại, cho biết chính xác code nào đang chạy, cho phép staging và production dùng cùng artifact, và cho phép rollback tới một bản đã biết. <code>latest</code> trỏ tới những thứ khác nhau ở những thời điểm khác nhau, nên không làm được điều nào trong ba điều trên.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <p>Máy ảo có kernel riêng trên phần cứng ảo. Cô lập mạnh, khởi động hàng chục giây, chạy được hệ điều hành khác. Container dùng chung kernel của máy chủ. Cô lập bằng cấu hình kernel nên yếu hơn, khởi động nhanh như process, chỉ chạy được ứng dụng dành cho cùng loại kernel.</p>
+        <p><b>Máy ảo đúng hơn khi:</b></p>
+        <ul>
+          <li>Chạy code không tin cậy từ khách hàng hoặc do AI sinh ra, cần ranh giới cô lập mạnh.</li>
+          <li>Ứng dụng cần kernel hoặc hệ điều hành khác với máy chủ.</li>
+          <li>Yêu cầu tuân thủ đòi hỏi cách ly ở mức máy giữa các khách hàng.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p>Mỗi lệnh thay đổi hệ thống file tạo một layer. Khi build, Docker dùng lại layer cũ nếu lệnh và mọi đầu vào của nó, kể cả nội dung các file được <code>COPY</code>, không đổi, <em>và</em> mọi layer phía trên cũng được dùng lại. Layer đầu tiên thay đổi làm mọi layer bên dưới phải build lại.</p>
+        <p>Vì vậy đặt thứ ít đổi (lockfile, bước cài dependency) trước thứ hay đổi (mã nguồn).</p>
+        <p>File secret bị xóa ở layer sau vẫn lộ, vì layer là chồng các phần thay đổi. Layer sau chỉ ghi một dấu “đã xóa” để che file. Nội dung file vẫn nằm nguyên trong layer trước, và ai có image đều trích ra được.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p>Mỗi container có network namespace riêng, với <code>localhost</code> riêng. Nghe <code>127.0.0.1</code> trong container API thì chỉ chính container đó gọi được, Nginx ở container khác không với tới. Nghe <code>0.0.0.0</code> là nghe trên giao diện mạng của container trong mạng bridge của Compose. Mạng này chỉ các container cùng project thấy được. Port chỉ lộ ra máy chủ, và từ đó ra Internet, khi được publish.</p>
+        <p>Publish <code>5432:5432</code> mở port trên mọi địa chỉ của máy chủ. Docker tự thêm luật iptables, và gói tin tới port đã publish được chuyển hướng <em>trước</em> khi tới luật của ufw. Vì vậy ufw “chặn 5432” không có tác dụng với port này. Database với mật khẩu yếu sẽ bị dò mật khẩu từ Internet trong vài giờ.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <p>Các nguyên nhân có thể, kèm cách kiểm chứng:</p>
+        <ul>
+          <li><b>Nginx giữ IP cũ của container API.</b> Nginx đã phân giải <code>api</code> lúc khởi động, và container mới có IP khác. Kiểm chứng: log lỗi của Nginx ghi một IP upstream không khớp với <code>docker inspect</code> của container mới; nạp lại Nginx thì hết lỗi ngay. Sửa: <code>resolver 127.0.0.11</code> và biến trong <code>proxy_pass</code>, hoặc nạp lại Nginx sau deploy.</li>
+          <li><b>Container mới “khỏe” trước khi thật sự sẵn sàng.</b> Healthcheck chỉ kiểm tra process sống, trong khi ứng dụng còn đang khởi tạo, như chờ database hay làm nóng cache. Kiểm chứng: log khởi động và thời điểm request đầu tiên thành công. Sửa: <code>/health</code> chỉ báo khỏe khi đã sẵn sàng phục vụ.</li>
+          <li><b>Container cũ chưa tắt xong</b> vì stream SSE dài, cộng thời gian chờ tắt. Nhưng điều này chỉ giải thích vài chục giây, không giải thích hai phút sau khi container mới đã khỏe.</li>
+        </ul>
+        <p>Triệu chứng “container mới khỏe nhưng vẫn 502” chỉ mạnh nhất về nguyên nhân thứ nhất.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p><code>CMD node dist/server.js</code> là dạng shell: Docker chạy <code>/bin/sh -c "node dist/server.js"</code>. Process chính của container là shell, không phải Node.js. <code>docker stop</code> gửi SIGTERM tới shell, và shell không chuyển nó cho Node.js. Vì vậy handler SIGTERM của Chương 1.9 không bao giờ chạy. Sau 10 giây, mức mặc định của <code>stop_grace_period</code>, Docker gửi SIGKILL, nên mã thoát là 137.</p>
+        <p><b>Sửa:</b></p>
+        <ul>
+          <li><code>CMD ["node", "dist/server.js"]</code> (dạng exec), để Node.js là process chính và nhận tín hiệu trực tiếp.</li>
+          <li><code>init: true</code> nếu ứng dụng có process con.</li>
+          <li><code>stop_grace_period: 30s</code>, lớn hơn hạn chót 25 giây của ứng dụng.</li>
+        </ul>
+        <p>Kiểm chứng sau khi sửa: log có “SIGTERM received” và “shutdown complete”, mã thoát 0.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p><b>Phần đúng:</b> mục tiêu tự động hóa deploy là đúng. Deploy tay dễ sai bước, và Chương 6.15 sẽ đi theo hướng này.</p>
+        <p><b>Vấn đề:</b></p>
+        <ul>
+          <li><b>Mất truy vết.</b> <code>latest</code> không cho biết bản nào đang chạy, và không có bản trước rõ ràng để rollback.</li>
+          <li><b>Không có kiểm tra trước khi lên production.</b> Mọi image được push, kể cả bản thử nghiệm, sẽ lên production trong 5 phút. Không qua staging, không chạy test, không có người duyệt.</li>
+          <li><b>Không có thứ tự với migration.</b> Image mới có thể chạy trước khi schema sẵn sàng, hoặc migration phá vỡ bản cũ khi chưa cập nhật xong.</li>
+          <li><b>Không có kiểm tra sau deploy</b> và không tự rollback khi tỉ lệ lỗi tăng.</li>
+          <li>Container tự cập nhật cần quyền điều khiển Docker trên máy chủ. Đó là quyền tương đương root, cấp cho một thành phần chạy liên tục.</li>
+        </ul>
+        <p><b>Đề xuất thay thế:</b> pipeline build image với tag theo commit; deploy lên staging tự động; lên production bằng một bước có chủ đích với tag cụ thể; migration chạy trước; kiểm tra sức khỏe và chỉ số lỗi sau deploy; rollback bằng tag trước đó (Chương 1.12, 6.15).</p>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>EAP tách bộ gửi email trong <code>email_outbox</code> (Chương 1.3, 1.10) thành một service riêng tên <code>mailer</code>: một process Node.js đọc outbox từ PostgreSQL và gửi qua nhà cung cấp email. Thành viên phụ trách gửi lên bản “chạy được trên máy tôi”:</p>
+      <pre><code># mailer/Dockerfile
+FROM node:latest
+WORKDIR /app
+COPY . .
+RUN npm install
+ENV SMTP_PASSWORD=mat-khau-that-cua-nha-cung-cap
+EXPOSE 3001
+CMD npm run start
+
+# Đoạn thêm vào deploy/compose.yaml
+  mailer:
+    build: ../mailer
+    ports:
+      - "3001:3001"
+    volumes:
+      - ../mailer:/app
+    environment:
+      DATABASE_URL: postgres://eap:eap@localhost:5432/eap
+    depends_on:
+      - postgres
+
+  postgres:
+    image: postgres:latest
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_PASSWORD: eap</code></pre>
+      <p>Ghi chú của thành viên đó: “Trên máy tôi chạy tốt. Port 3001 để xem trang trạng thái. Mount thư mục code để sửa không phải build lại.” Service <code>mailer</code> có xử lý SIGTERM: dừng nhận email mới, gửi nốt email đang gửi, tối đa 20 giây.</p>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Tìm mọi vấn đề trong Dockerfile và đoạn Compose, xếp vào các nhóm: tái lập, bảo mật, dữ liệu, mạng, vận hành.</li>
+        <li>Viết lại Dockerfile và đoạn Compose cho production, nhất quán với file Compose của mục 3.6.</li>
+        <li>Lập quy trình deploy và rollback cho <code>mailer</code>.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>Vẫn một máy chủ 2 vCPU, 4 GB RAM. Ngân sách bộ nhớ của Chương 1.9 chỉ còn khoảng 0,7 GB, vốn để dành cho page cache và đột biến; mọi phần lấy từ đó phải có con số và lý do.</li>
+        <li>Trang trạng thái của <code>mailer</code> chỉ đội vận hành được xem.</li>
+        <li>Không được gửi trùng hay làm mất email khi deploy.</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li>Bảng vấn đề: vị trí, nhóm, hậu quả trên production.</li>
+        <li>Dockerfile mới, giải thích từng quyết định.</li>
+        <li>Đoạn Compose mới cho <code>mailer</code>, kèm các thay đổi cần thiết cho <code>postgres</code>.</li>
+        <li>Quy trình deploy và rollback, nêu downtime của việc gửi email và vì sao chấp nhận được.</li>
+        <li>Câu hỏi thêm: sau khi sửa xong, mật khẩu SMTP đã từng nằm trong Dockerfile cần được xử lý thế nào?</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2–L3):</b> chỉ ra <code>latest</code>, <code>COPY . .</code> trước khi cài, <code>npm install</code>, secret trong <code>ENV</code>, chạy bằng root, <code>CMD</code> dạng shell, <code>localhost</code> trong <code>DATABASE_URL</code>, PostgreSQL publish port và không có volume.</li>
+        <li><b>Tốt (L3):</b> multi-stage, user không đặc quyền, secret qua file hoặc <code>env_file</code>; <code>depends_on</code> có điều kiện; <code>stop_grace_period</code> lớn hơn 20 giây; giới hạn bộ nhớ trong ngân sách; giới hạn log; trang trạng thái không publish ra ngoài.</li>
+        <li><b>Xuất sắc (L4):</b> nhận ra bind mount mã nguồn làm image không còn là artifact; nhận ra đổi <code>postgres:latest</code> có thể lặng lẽ nâng major version và làm database không khởi động được với dữ liệu cũ; liên hệ “không gửi trùng” với outbox, ràng buộc unique và idempotency của Chương 1.10; xử lý secret đã lộ bằng cách thu hồi, không chỉ xóa khỏi file.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>Đọc từng dòng và hỏi: dòng này cho kết quả giống nhau trên máy khác và vào tuần sau không?</li>
+        <li>Trong container <code>mailer</code>, <code>localhost:5432</code> là ai?</li>
+        <li>Mount <code>../mailer:/app</code> thì cái gì thật sự chạy trên production: code trong image hay code trên đĩa máy chủ?</li>
+        <li>Ngày registry có bản PostgreSQL major mới, <code>postgres:latest</code> làm gì với volume dữ liệu đang có?</li>
+        <li>Muốn xem trang trạng thái mà không publish port: đường hầm SSH, hoặc đưa qua Nginx kèm xác thực.</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>1. Bảng vấn đề.</b></p>
+      <table>
+        <thead><tr><th style="width:30%">Vị trí</th><th style="width:14%">Nhóm</th><th>Hậu quả trên production</th></tr></thead>
+        <tbody>
+          <tr><td><code>FROM node:latest</code>, <code>postgres:latest</code></td><td>Tái lập</td><td>Build và chạy ra phiên bản khác nhau theo thời gian. Với PostgreSQL: một ngày kéo về major mới, database không khởi động được với dữ liệu của major cũ</td></tr>
+          <tr><td><code>COPY . .</code> trước <code>npm install</code>; không có <code>.dockerignore</code></td><td>Tái lập, bảo mật</td><td>Build chậm; <code>node_modules</code> và <code>.env</code> của máy dev lọt vào image</td></tr>
+          <tr><td><code>npm install</code>; không multi-stage</td><td>Tái lập</td><td>Không bám lockfile; image chứa devDependencies</td></tr>
+          <tr><td><code>ENV SMTP_PASSWORD=…</code></td><td>Bảo mật</td><td>Secret nằm trong image và trong repository</td></tr>
+          <tr><td>Không có <code>USER</code></td><td>Bảo mật</td><td>Chạy bằng root</td></tr>
+          <tr><td><code>CMD npm run start</code> (dạng shell, qua npm)</td><td>Vận hành</td><td>SIGTERM không tới ứng dụng; bị SIGKILL khi deploy, email đang gửi dở có thể bị gửi lại hoặc kẹt</td></tr>
+          <tr><td><code>ports: "3001:3001"</code></td><td>Mạng, bảo mật</td><td>Trang trạng thái lộ ra Internet, đi vòng qua ufw</td></tr>
+          <tr><td><code>volumes: ../mailer:/app</code></td><td>Tái lập</td><td>Production chạy code trên đĩa máy chủ, không phải code trong image; image mất ý nghĩa</td></tr>
+          <tr><td><code>DATABASE_URL</code> chứa <code>localhost</code> và mật khẩu</td><td>Mạng, bảo mật</td><td><code>localhost</code> là chính container <code>mailer</code>, nên không kết nối được; mật khẩu nằm trong file Compose</td></tr>
+          <tr><td><code>depends_on</code> không điều kiện</td><td>Vận hành</td><td>Lỗi kết nối lúc khởi động máy chủ</td></tr>
+          <tr><td>PostgreSQL: <code>ports</code>, mật khẩu <code>eap</code>, không có volume</td><td>Bảo mật, dữ liệu</td><td>Database lộ ra Internet với mật khẩu dễ đoán; mất toàn bộ dữ liệu khi container được tạo lại</td></tr>
+          <tr><td>Không giới hạn bộ nhớ, không giới hạn log, không <code>stop_grace_period</code></td><td>Vận hành</td><td>Có thể vượt ngân sách bộ nhớ của máy; đầy đĩa; bị kill sau 10 giây khi đang gửi</td></tr>
+        </tbody>
+      </table>
+      <p><b>2. Dockerfile mới.</b></p>
+      <pre><code># mailer/Dockerfile
+# syntax=docker/dockerfile:1
+FROM node:24-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build &amp;&amp; npm prune --omit=dev
+
+FROM node:24-bookworm-slim
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY package.json ./
+USER node
+EXPOSE 3001
+CMD ["node", "dist/main.js"]</code></pre>
+      <p>Kèm <code>.dockerignore</code> như mục 3.5. Không có secret nào. <code>EXPOSE</code> chỉ là tài liệu, không publish gì.</p>
+      <p><b>3. Đoạn Compose mới.</b></p>
+      <pre><code>  mailer:
+    image: registry.example.com/eap/mailer:${EAP_VERSION:?chưa đặt EAP_VERSION}
+    env_file: /etc/eap/mailer.env              # DATABASE_URL=postgres://eap:…@postgres:5432/eap, SMTP_PASSWORD
+    depends_on:
+      postgres:
+        condition: service_healthy
+    init: true
+    stop_grace_period: 30s                     # lớn hơn 20 giây ứng dụng cần để gửi nốt
+    mem_limit: 256m                            # lấy từ phần dư 0,7 GB; process đọc outbox theo lô nhỏ, không cần nhiều
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+    restart: unless-stopped
+    # không có "ports": trang trạng thái xem qua đường hầm SSH
+    # hoặc qua Nginx tại /ops/mailer có xác thực</code></pre>
+      <p>Với <code>postgres</code>: giữ nguyên cấu hình ở mục 3.6. Đó là <code>postgres:17-bookworm</code>, volume <code>pg-data</code>, mật khẩu qua <code>POSTGRES_PASSWORD_FILE</code>, không có <code>ports</code>. Nên tạo một user database riêng cho <code>mailer</code>, chỉ có quyền trên các bảng outbox, theo nguyên tắc đặc quyền tối thiểu.</p>
+      <p><b>4. Deploy và rollback.</b></p>
+      <ol>
+        <li>Build image và gắn tag theo commit, đẩy lên registry.</li>
+        <li>Trên máy chủ: <code>docker compose pull mailer</code>, chạy migration nếu có (tương thích ngược), rồi <code>docker compose up -d mailer</code>.</li>
+        <li>Kiểm tra: log khởi động, số email chờ trong outbox giảm dần, tỉ lệ lỗi gửi.</li>
+        <li>Rollback: <code>up -d</code> với tag trước.</li>
+      </ol>
+      <p>Downtime của việc gửi email là vài giây tới vài chục giây. Điều này chấp nhận được vì email nằm chờ an toàn trong outbox, nên không email nào bị mất: <code>mailer</code> mới tiếp tục từ chỗ cũ.</p>
+      <p>Email đang gửi dở lúc bị dừng được xử lý theo thiết kế của Chương 1.10: mỗi email có <code>dedup_key</code> được gửi kèm làm khóa idempotency. Trường hợp xấu nhất, khi nhà cung cấp đã nhận email nhưng <code>mailer</code> chưa kịp đánh dấu, email được gửi lại một lần. Khóa idempotency giúp phía nhà cung cấp loại bỏ bản trùng nếu họ hỗ trợ.</p>
+      <p><b>5. Secret đã lộ.</b> Mật khẩu SMTP đã nằm trong Dockerfile, tức đã nằm trong lịch sử Git, và có thể trong image đã đẩy lên registry. Xóa khỏi file là không đủ. Phải:</p>
+      <ul>
+        <li>Đổi mật khẩu ở nhà cung cấp.</li>
+        <li>Kiểm tra nhật ký gửi trong khoảng thời gian bị lộ.</li>
+        <li>Xóa các image cũ chứa secret khỏi registry.</li>
+        <li>Bật quét secret cho repository.</li>
+      </ul>
+      <p>Viết lại lịch sử Git chỉ là bước phụ. Thứ bảo vệ hệ thống là việc mật khẩu cũ không còn dùng được.</p>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li>Một service trên Linux cần: thư mục đúng quy ước (<code>/etc</code>, <code>/var/lib</code>…), một user riêng với quyền tối thiểu, một service manager như systemd, và log ra stdout. Đây cũng là những thứ một container phải mô tả.</li>
+      <li>Cài tay dẫn tới <b>trôi lệch cấu hình</b>. Lời giải là thay thế thay vì sửa tại chỗ: build môi trường chạy thành <b>artifact bất biến</b>, gắn tag theo commit.</li>
+      <li><b>Container</b> là process trên kernel dùng chung, được <b>namespaces</b> cô lập và cgroups giới hạn. Nó nhẹ và nhanh hơn máy ảo, nhưng ranh giới cô lập yếu hơn. Root trong container là UID 0 với kernel.</li>
+      <li><b>Image</b> là chồng layer bất biến, được cache theo thứ tự. Xóa ở layer sau không xóa khỏi layer trước. Container mất mọi thứ ghi ngoài <b>volume</b> khi bị tạo lại. Trong container, <code>localhost</code> là chính nó. Port đã publish đi vòng qua ufw.</li>
+      <li>Dockerfile tốt: <b>multi-stage</b>, chép lockfile trước để tận dụng cache, <code>npm ci</code>, user không phải root, <code>CMD</code> dạng exec, không có secret.</li>
+      <li><b>Docker Compose</b> mô tả cả hệ thống: chỉ điểm vào publish port, healthcheck kèm <code>depends_on</code> có điều kiện, volume cho dữ liệu, secret trên máy chủ, <code>stop_grace_period</code> và giới hạn tài nguyên khớp với Chương 1.9.</li>
+      <li>Deploy với một instance vẫn có vài giây gián đoạn. Rollback ứng dụng là deploy lại tag cũ; dữ liệu chỉ quay lại được nếu migration theo expand and contract. Mỗi lần deploy phải biết: deploy gì, kiểm tra bằng gì, quay lại thế nào.</li>
+    </ul>
+    <p><b>Chương tiếp theo:</b> <a href="../../syllabus.html?id=1.12">1.12 Các môi trường Development, Staging và Production</a>. Giờ đã có một image chạy được ở mọi nơi. Chương 1.12 hỏi: “mọi nơi” đó gồm những môi trường nào, chúng nên giống và khác nhau ở đâu, cấu hình và secret của từng môi trường được quản lý ra sao, và vì sao “chạy được trên staging” vẫn chưa chắc chạy được trên production.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>Docker Documentation — Dockerfile reference (shell form và exec form, <code>USER</code>, <code>HEALTHCHECK</code>, <code>ARG</code>/<code>ENV</code>); “Building best practices”; “Multi-stage builds”; “Optimize cache usage in builds”; “Build secrets”. <a href="https://docs.docker.com/build/">docs.docker.com/build</a></li>
+      <li>Docker Documentation — “Volumes”, “Bind mounts”; “Networking overview”, “Bridge network driver”; “Packet filtering and firewalls” (port publish và ufw); <code>docker run --init</code>; logging driver <code>json-file</code>. <a href="https://docs.docker.com/engine/">docs.docker.com/engine</a></li>
+      <li>Compose Specification — <code>depends_on</code> (<code>condition</code>), <code>healthcheck</code>, <code>stop_grace_period</code>, <code>init</code>, <code>mem_limit</code>, <code>ulimits</code>, <code>secrets</code>, interpolation. <a href="https://docs.docker.com/reference/compose-file/">docs.docker.com/reference/compose-file</a></li>
+      <li>Docker Official Images — <code>node</code> (user <code>node</code>, “Docker and Node.js Best Practices”), <code>postgres</code> (biến <code>_FILE</code>, <code>pg_isready</code>, nâng cấp major version). <a href="https://hub.docker.com/_/node">hub.docker.com/_/node</a></li>
+      <li>Linux man-pages — <code>namespaces(7)</code>, <code>cgroups(7)</code>, <code>credentials(7)</code>, <code>capabilities(7)</code>, <code>chmod(1)</code>. <a href="https://man7.org/linux/man-pages/">man7.org/linux/man-pages</a></li>
+      <li>Linux Foundation — Filesystem Hierarchy Standard 3.0. <a href="https://refspecs.linuxfoundation.org/fhs.shtml">refspecs.linuxfoundation.org/fhs.shtml</a></li>
+      <li>Open Container Initiative — Image Format Specification, Runtime Specification. <a href="https://opencontainers.org/">opencontainers.org</a></li>
+      <li>systemd — <code>systemctl(1)</code>, <code>journalctl(1)</code>, <code>systemd.unit(5)</code> (<code>After=</code>, <code>Wants=</code>). <a href="https://www.freedesktop.org/software/systemd/man/">freedesktop.org</a></li>
+      <li>Nginx Documentation — <code>resolver</code>, <code>proxy_pass</code> (dùng biến). <a href="https://nginx.org/en/docs/http/ngx_http_core_module.html#resolver">nginx.org/en/docs</a></li>
+      <li>express-session — README (<code>cookie.secure</code> và <code>trust proxy</code>); Express — “Express behind proxies”. <a href="https://expressjs.com/en/guide/behind-proxies.html">expressjs.com</a></li>
+      <li>The Twelve-Factor App — V. Build, release, run; X. Dev/prod parity; XI. Logs. <a href="https://12factor.net/">12factor.net</a></li>
+      <li>Kief Morris — <i>Infrastructure as Code</i> (2nd ed.), O'Reilly, 2020: configuration drift, snowflake server, immutable infrastructure.</li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>
