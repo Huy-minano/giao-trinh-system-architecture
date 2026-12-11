@@ -1,0 +1,1012 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.12 · Các môi trường Development, Staging và Production — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.12">
+<article id="content" class="doc">
+
+  <h1>Chương 1.12 · Các môi trường Development, Staging và Production</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Thời lượng ước tính: 4–5 giờ · Tiên quyết: <a href="c11.html">1.11 Linux, Docker và cơ bản về Deployment</a>, <a href="c02.html">1.2 Software Development Lifecycle</a></p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Giải thích mỗi môi trường (máy dev, CI, staging, production) tồn tại để trả lời câu hỏi gì, và vì sao staging giảm rủi ro nhưng không loại bỏ được rủi ro. <span class="level-tag">L2</span></li>
+      <li>Phân tích khác biệt giữa các môi trường theo nguyên tắc dev/prod parity: khác biệt nào chấp nhận được, khác biệt nào sẽ giấu lỗi tới production. <span class="level-tag">L4</span></li>
+      <li>Thiết kế cấu hình và secret theo môi trường: cùng một artifact, cấu hình đưa vào lúc deploy, secret và tài khoản tách riêng, ứng dụng tự phát hiện khi bị cấu hình nhầm môi trường. <span class="level-tag">L3</span></li>
+      <li>Lập chiến lược dữ liệu cho môi trường không phải production: seed, dữ liệu tổng hợp, ẩn danh hóa; nhận ra rủi ro pháp lý và rủi ro tái định danh khi dùng dữ liệu thật. <span class="level-tag">L3</span></li>
+      <li>Dùng feature flag để tách việc deploy khỏi việc phát hành tính năng, phân loại cờ và kiểm soát nợ cờ. <span class="level-tag">L3</span></li>
+      <li>Thiết kế quy trình đưa cùng một artifact qua các môi trường, và chính sách quyền truy cập production cân bằng giữa an toàn và tốc độ xử lý sự cố. <span class="level-tag">L3</span> <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Chương 1.11 cho EAP một image chạy được ở mọi nơi. Chương này hỏi: “mọi nơi” đó là những nơi nào, chúng nên giống và khác nhau ở đâu, và làm sao để thứ đã được kiểm tra ở nơi này thật sự là thứ chạy ở nơi kia.</p>
+
+    <h3>Bài test tải chạy nhầm tài khoản</h3>
+    <p>Trước khi mở cho 20 tenant dùng thử, đội EAP chạy test tải trên staging, đúng như kế hoạch Vòng 4 ở <a href="c02.html">Chương 1.2</a>. Kịch bản: 50.000 câu hỏi chạy qua đêm, để đo độ trễ và chi phí cho mỗi câu trả lời. (Các số liệu trong câu chuyện này là minh họa.)</p>
+    <p>8 giờ 10 sáng hôm sau, kênh hỗ trợ nhận liên tiếp phản ánh từ hai tenant đang dùng thử trên production: hỏi gì cũng nhận “Hệ thống đang bận, vui lòng thử lại”. Log của API production đầy lỗi <code>429 Too Many Requests</code> từ nhà cung cấp LLM. Lưu lượng của production lúc đó không có gì bất thường.</p>
+    <p>Mất 40 phút để tìm ra nguyên nhân. File <code>/etc/eap/api.env</code> trên máy staging được tạo bằng cách chép từ production rồi sửa <code>DATABASE_URL</code>. Người làm việc đó quên đổi <code>LLM_API_KEY</code>. Suốt ba tuần, staging gọi LLM bằng key của production. Bình thường không ai nhận ra, vì lưu lượng staging nhỏ. Đêm test tải thì khác: test chạy quá giờ dự kiến, và giới hạn tốc độ mà nhà cung cấp áp cho cả tài khoản bị test tải của staging dùng hết, nên người dùng thật bị từ chối. Cuối tháng, hóa đơn LLM của production cao gấp ba bình thường.</p>
+    <p>Khi viết báo cáo sự cố, đội phát hiện thêm một chuyện đáng lo hơn. Database của staging là bản sao database production lấy cách đây hai tháng “để có dữ liệu thật mà test”. Nó chứa tài liệu nội bộ thật của khách hàng, trên một máy mà cả đội, kể cả hai thực tập sinh, đều có quyền đăng nhập.</p>
+    <p>Không ai trong đội làm điều gì cẩu thả một cách cố ý. Mỗi quyết định đều hợp lý ở thời điểm đó: chép file cấu hình cho nhanh, lấy dữ liệu thật cho test sát thực tế. Cái thiếu là một thiết kế rõ ràng cho các môi trường: mỗi môi trường để làm gì, được dùng tài nguyên nào, chứa dữ liệu gì, ai được vào. Chương này xây dựng thiết kế đó.</p>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>Chương này khép lại Phần I. Nó dùng trực tiếp Chương 1.3 (cấu hình qua biến môi trường, build một lần), Chương 1.11 (image gắn tag theo commit, Compose, deploy và rollback) và Chương 1.2 (vòng phản hồi, staging trong Definition of Done). Các chương sau sẽ đi sâu:</p>
+    <ul>
+      <li>Database migration an toàn khi chạy lần lượt trên staging rồi production: Chương 2.13.</li>
+      <li>Pipeline CI/CD tự động hóa việc đưa artifact qua các môi trường, canary, chỉ số DORA: Chương 6.15.</li>
+      <li>Secret manager, mã hóa, xoay vòng secret: Chương 6.8.</li>
+      <li>Dựng môi trường bằng hạ tầng dưới dạng code: Chương 6.16.</li>
+    </ul>
+
+    <h3>Phạm vi</h3>
+    <aside class="callout" data-kind="note">
+      <p>Tên gọi môi trường khác nhau giữa các công ty: “staging”, “pre-production”, “UAT”, “QA”, “sandbox”. Chương dùng ba tên phổ biến nhất (development, staging, production) và tập trung vào <em>vai trò</em> của chúng. Khi gặp một tên lạ, hãy hỏi môi trường đó dùng để trả lời câu hỏi gì, dữ liệu gì, ai được deploy. Ba câu đó quan trọng hơn cái tên.</p>
+    </aside>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 Mỗi môi trường trả lời một câu hỏi</h3>
+      <aside class="callout" data-kind="term" data-term="Deployment Environment" data-vi="Môi trường triển khai">
+        <p><strong>Môi trường triển khai (Deployment Environment)</strong> — một bản chạy đầy đủ của hệ thống, gồm ứng dụng, các dịch vụ nó phụ thuộc (database, hàng đợi, dịch vụ bên ngoài), cấu hình, dữ liệu và quyền truy cập riêng, phục vụ một mục đích xác định trong quá trình đưa thay đổi tới người dùng.</p>
+      </aside>
+      <p>Lý do có nhiều môi trường là chi phí của lỗi tăng theo độ gần với người dùng. Lỗi phát hiện trên máy dev tốn vài phút. Lỗi phát hiện trên production tốn niềm tin của khách hàng, và đôi khi cả dữ liệu. Mỗi môi trường là một chốt chặn đặt trước người dùng, rẻ hơn production và đủ giống production để bắt một loại lỗi nhất định. Đây chính là các vòng phản hồi của <a href="c02.html">Chương 1.2</a>, nhìn từ phía hạ tầng.</p>
+      <table>
+        <thead><tr><th style="width:14%">Môi trường</th><th>Câu hỏi nó trả lời</th><th style="width:20%">Dữ liệu</th><th style="width:18%">Ai deploy, khi nào</th><th style="width:16%">Ổn định</th></tr></thead>
+        <tbody>
+          <tr><td><b>Máy dev</b> (local)</td><td>Code mình vừa viết có làm đúng điều mình định không?</td><td>Seed nhỏ, do mình tạo</td><td>Chính developer, liên tục</td><td>Hỏng là chuyện bình thường</td></tr>
+          <tr><td><b>CI</b></td><td>Thay đổi có phá vỡ những gì đã có không? Có build ra được artifact không?</td><td>Tạo mới cho mỗi lần chạy, xóa sau đó</td><td>Tự động, mỗi commit</td><td>Dựng rồi bỏ</td></tr>
+          <tr><td><b>Staging</b></td><td>Artifact này, với cấu hình kiểu production, trên hạ tầng kiểu production, có deploy được, chạy được, migrate được không?</td><td>Tổng hợp hoặc đã ẩn danh hóa, có quy mô</td><td>Tự động hoặc một người trong đội, mỗi lần merge</td><td>Nên ổn định; hỏng thì chặn cả đội</td></tr>
+          <tr><td><b>Production</b></td><td>Người dùng thật có nhận được giá trị không?</td><td>Dữ liệu thật của khách hàng</td><td>Quy trình có kiểm soát</td><td>Phải ổn định</td></tr>
+        </tbody>
+      </table>
+      <p>Hai biến thể thường gặp:</p>
+      <ul>
+        <li><b>Môi trường xem trước</b> (preview, ephemeral): dựng tự động cho mỗi pull request, xóa khi merge. Rất tiện để review giao diện, nhưng tốn hạ tầng và cần dữ liệu seed tự động. Thường gặp với frontend.</li>
+        <li><b>Môi trường cho khách hàng nghiệm thu</b> (UAT): khi hợp đồng yêu cầu khách hàng duyệt trước khi phát hành. Về kỹ thuật nó là một staging thứ hai, với dữ liệu do khách hàng kiểm soát.</li>
+      </ul>
+      <aside class="callout" data-kind="principle">
+        <p><b>Mỗi môi trường phải có một câu hỏi rõ ràng mà nó trả lời.</b> Một môi trường không ai dùng để quyết định điều gì chỉ là chi phí: tiền hạ tầng, công giữ nó giống production, và rủi ro bảo mật. Khi đề xuất thêm môi trường, hãy viết ra câu hỏi nó trả lời mà các môi trường hiện có không trả lời được.
+          <br><b>Ngoại lệ:</b> yêu cầu hợp đồng hoặc pháp lý, như khách hàng đòi một môi trường nghiệm thu riêng, có thể bắt buộc có môi trường dù về kỹ thuật nó trùng với staging.</p>
+      </aside>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Đã chạy tốt trên staging thì production sẽ an toàn.” <b>Thực tế:</b> staging khác production ở những thứ không thể chép: lưu lượng thật và hành vi khó đoán của người dùng thật, khối lượng và độ “bẩn” của dữ liệu thật, các tích hợp thật với đối tác, và thời gian chạy liên tục nhiều tuần. Staging trả lời “có deploy và chạy được không”, không trả lời “có chịu được thực tế không”.
+          <br><b>Hệ quả nếu hiểu sai:</b> production không có lưới an toàn của riêng nó. Lỗi lọt qua staging, và đội không có cách tắt nhanh tính năng, không quan sát được, không rollback được. Vì vậy chương này đi cùng hai công cụ bảo vệ ngay trên production: feature flag (mục 3.5) và kiểm tra sau deploy kèm đường quay lại (Chương 1.11, 6.15).</p>
+      </aside>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 Giống nhau đến mức nào: dev/prod parity</h3>
+      <aside class="callout" data-kind="term" data-term="Environment Parity" data-vi="Tương đồng giữa các môi trường">
+        <p><strong>Tương đồng giữa các môi trường (Environment Parity, dev/prod parity)</strong> — mức độ mà các môi trường trước production giống production ở những yếu tố ảnh hưởng tới hành vi của hệ thống: artifact, phiên bản các dịch vụ phụ thuộc, cấu trúc cấu hình, mạng, quy trình deploy. Parity càng cao, lỗi càng bị bắt sớm; nhưng chi phí giữ parity cũng tăng.</p>
+      </aside>
+      <p>Mục X của The Twelve-Factor App gọi tên ba khoảng cách thường làm môi trường dev và production xa nhau:</p>
+      <ul>
+        <li><b>Khoảng cách thời gian:</b> code viết hôm nay, vài tuần sau mới lên production. Càng lâu, càng nhiều thay đổi dồn lại và càng khó biết thay đổi nào gây lỗi.</li>
+        <li><b>Khoảng cách con người:</b> developer viết code, một người khác deploy. Người viết không thấy code chạy trên production ra sao; người deploy không hiểu code.</li>
+        <li><b>Khoảng cách công cụ:</b> máy dev dùng SQLite, production dùng PostgreSQL; dev chạy không có proxy, production chạy sau Nginx.</li>
+      </ul>
+      <p>Twelve-Factor nhấn mạnh khoảng cách thứ ba: không dùng dịch vụ phụ thuộc khác loại giữa dev và production, kể cả khi có thư viện “che” khác biệt. Lý do là những khác biệt nhỏ, như cách hai database xử lý kiểu ngày giờ, so sánh chuỗi hay khóa dòng, chỉ lộ ra khi đã lên production.</p>
+      <h4>Khác biệt nào chấp nhận được</h4>
+      <p>Không môi trường nào giống production hoàn toàn, và cũng không cần. Câu hỏi đúng là: khác biệt này có thể giấu loại lỗi nào?</p>
+      <table>
+        <thead><tr><th style="width:30%">Khác biệt</th><th style="width:16%">Đánh giá</th><th>Lý do</th></tr></thead>
+        <tbody>
+          <tr><td>Giá trị secret, tên miền, địa chỉ database</td><td>Bắt buộc khác</td><td>Đây chính là cấu hình theo môi trường; giống nhau mới là lỗi (phần mở đầu)</td></tr>
+          <tr><td>Quy mô: số máy, CPU, RAM</td><td>Chấp nhận được</td><td>Giấu lỗi về tải và tài nguyên; bù bằng test tải có chủ đích, hoặc một staging bằng production khi đo hiệu năng</td></tr>
+          <tr><td>Dịch vụ bên ngoài ở chế độ thử (sandbox của cổng thanh toán, hộp thư giả)</td><td>Chấp nhận được, thường là bắt buộc</td><td>Tránh tác dụng phụ lên người thật; vẫn đi qua cùng code path</td></tr>
+          <tr><td>Khối lượng và hình dạng dữ liệu</td><td>Nguy hiểm nếu không bù</td><td>Migration 2 giây trên 1.000 dòng có thể khóa bảng 15 phút trên 20 triệu dòng; truy vấn nhanh với dữ liệu nhỏ thành chậm với dữ liệu thật</td></tr>
+          <tr><td>Loại hoặc phiên bản dịch vụ phụ thuộc (SQLite thay PostgreSQL, PostgreSQL 15 thay 17)</td><td>Nguy hiểm</td><td>Khác ngữ nghĩa SQL, khác kiểu dữ liệu, khác hành vi khóa</td></tr>
+          <tr><td>Không có reverse proxy và TLS ở dev hay staging</td><td>Nguy hiểm</td><td>Lỗi <code>trust proxy</code>, cookie <code>Secure</code>, header bị proxy sửa hay bộ đệm streaming chỉ xuất hiện khi có proxy (Chương 1.6, 1.11)</td></tr>
+          <tr><td>Kiến trúc CPU (máy dev arm64, máy chủ amd64)</td><td>Nguy hiểm ở mức vừa</td><td>Dependency có mã native hoặc image chỉ có một kiến trúc; build image trong CI cho đúng kiến trúc production</td></tr>
+          <tr><td>Model LLM khác trên staging cho rẻ</td><td>Nguy hiểm với hệ thống AI</td><td>Chất lượng và định dạng câu trả lời phụ thuộc model; đánh giá chất lượng trên staging trở nên vô nghĩa</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Parity không phải là sao chép.</b> Mục tiêu là giống production ở những yếu tố quyết định <em>hành vi</em> (artifact, phiên bản, cấu trúc mạng, quy trình deploy), và khác production một cách có chủ đích ở những yếu tố quyết định <em>hậu quả</em> (dữ liệu thật, người thật, tiền thật). Mỗi khác biệt nên được viết ra kèm lý do và cách bù đắp. Khác biệt không ai biết là khác biệt nguy hiểm nhất.</p>
+      </aside>
+      <h4>Dùng lại Compose cho máy dev</h4>
+      <p>Container (Chương 1.11) xóa phần lớn khoảng cách công cụ. Máy dev chạy cùng image <code>postgres:17-bookworm</code>, cùng cấu hình Nginx, cùng cấu trúc mạng với production. EAP dùng một file Compose riêng cho máy dev, đặt cạnh file production và review cùng nhau:</p>
+      <pre><code># deploy/compose.dev.yaml — chỉ dùng trên máy dev
+name: eap-dev
+
+services:
+  web:
+    build: ../web                              # cùng Dockerfile và cùng nginx/eap.conf với production
+    ports:
+      - "127.0.0.1:8443:443"                   # HTTPS cả ở máy dev: lỗi cookie Secure lộ ra ngay
+    volumes:
+      - ./dev-certs:/etc/letsencrypt:ro        # chứng chỉ tự ký sinh trên từng máy, không commit
+    depends_on:
+      api:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ../api
+      target: build                            # dừng ở stage build (Chương 1.11): có đủ devDependencies
+    command: ["npm", "run", "dev"]             # tự chạy lại khi sửa code
+    env_file: ./dev.env                        # giá trị giả, an toàn để commit
+    environment:                               # giống hệt production: đây là những điểm hay lệch
+      HOST: 0.0.0.0
+      TRUST_PROXY: "1"
+      FILE_STORAGE_PATH: /var/lib/eap/files
+    volumes:
+      - ../api/src:/app/src                    # bind mount mã nguồn: đúng ở máy dev, sai ở production
+      - eap-files:/var/lib/eap/files
+    healthcheck:                               # stage build không có HEALTHCHECK của stage cuối
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r =&gt; process.exit(r.ok ? 0 : 1), () =&gt; process.exit(1))"]
+      interval: 5s
+      retries: 20
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-bookworm                # cùng major version với production
+    environment:
+      POSTGRES_USER: eap
+      POSTGRES_DB: eap
+      POSTGRES_PASSWORD: dev-only-password     # chỉ máy dev; production dùng file secret
+    ports:
+      - "127.0.0.1:5432:5432"                  # để công cụ trên máy dev kết nối; chỉ mở trên loopback
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eap -d eap"]
+      interval: 5s
+      retries: 10
+
+  mailpit:                                     # hộp thư giả: nhận mọi email, xem trên web
+    image: axllent/mailpit
+    ports:
+      - "127.0.0.1:8025:8025"
+
+volumes:
+  pg-data:
+  eap-files:</code></pre>
+      <p>File này khác file production đúng ở những chỗ có lý do: build từ mã nguồn thay vì kéo image, bind mount mã nguồn để có vòng phản hồi nhanh, mật khẩu giả, có hộp thư giả, port chỉ mở trên loopback. Những thứ hay gây lỗi khi lệch thì được giữ y hệt: phiên bản PostgreSQL, cấu hình Nginx, HTTPS, <code>HOST</code>, <code>TRUST_PROXY</code>. Nhờ đó, lỗi proxy và lỗi cookie của Ví dụ 1 Chương 1.11 lộ ra ngay trên máy dev, thay vì trên staging.</p>
+      <aside class="callout" data-kind="context">
+        <p>Hai file riêng có cái giá là phải giữ đồng bộ bằng tay: nâng PostgreSQL ở file production mà quên file dev là tạo lại đúng khoảng cách công cụ. Có hai cách giảm rủi ro này. Cách thứ nhất là một bước kiểm tra trong CI so sánh phiên bản image của các dịch vụ phụ thuộc giữa hai file. Cách thứ hai là dùng cơ chế gộp của Compose: một file nền dùng chung, cộng một file ghi đè cho máy dev. Compose tự gộp <code>compose.override.yaml</code> nếu file này có mặt, nhưng mỗi loại khóa có quy tắc gộp riêng (có loại bị thay thế, có loại được nối thêm), nên luôn đọc kết quả gộp cuối cùng bằng <code>docker compose config</code> trước khi tin vào nó.</p>
+      </aside>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 Cấu hình và secret theo môi trường</h3>
+      <p><a href="c03.html">Chương 1.3</a> đã đặt nền: cấu hình là mọi thứ có thể khác nhau giữa các lần triển khai; nó đi vào ứng dụng qua biến môi trường; ứng dụng kiểm tra cấu hình lúc khởi động; build một lần cho mọi môi trường. Chương 1.11 đặt file cấu hình ở <code>/etc/eap/api.env</code> trên máy chủ. Phần này trả lời câu hỏi tiếp theo: khi có nhiều môi trường, tổ chức cấu hình thế nào để không nhầm.</p>
+      <h4>Release = build + cấu hình</h4>
+      <p>Mục V của Twelve-Factor tách ba giai đoạn: <b>build</b> biến code thành artifact, <b>release</b> ghép artifact với cấu hình của một môi trường, <b>run</b> chạy release đó. Với EAP sau Chương 1.11: artifact là image <code>eap/api:3f9c2e1</code>; release trên staging là image đó cộng file <code>api.env</code> của staging; release trên production là <em>cùng image</em> cộng file của production. Mọi khác biệt về hành vi giữa hai môi trường phải giải thích được bằng khác biệt trong cấu hình hoặc dữ liệu.</p>
+      <h4>Không để code biết nó đang ở môi trường nào</h4>
+      <p>Mục III của Twelve-Factor cảnh báo một kiểu tổ chức rất phổ biến: gom cấu hình thành các nhóm có tên theo môi trường, như <code>config/staging.json</code>, <code>config/production.json</code>, hoặc rẽ nhánh trong code:</p>
+      <pre><code>// Kiểu nên tránh
+if (process.env.APP_ENV === "staging") {
+  llmModel = "model-nho-cho-re";
+  skipEmailVerification = true;
+}</code></pre>
+      <p>Vấn đề của cách này:</p>
+      <ul>
+        <li><b>Hành vi được kiểm tra trên staging không phải hành vi chạy trên production.</b> Nhánh <code>else</code> chưa bao giờ chạy trước khi lên production.</li>
+        <li><b>Không mở rộng được.</b> Thêm môi trường preview, môi trường cho khách hàng nghiệm thu, hay một máy chủ ở khu vực khác (Chương 1.11), là thêm một nhánh và một file.</li>
+        <li><b>Không chỉnh riêng được một giá trị</b> mà không tạo “môi trường” mới.</li>
+      </ul>
+      <p>Cách Twelve-Factor đề xuất: mỗi biến cấu hình là một nút điều chỉnh độc lập, có ý nghĩa riêng: <code>LLM_MODEL</code>, <code>REQUIRE_EMAIL_VERIFICATION</code>. Mỗi môi trường đặt giá trị cho từng nút. Code đọc nút, không đọc tên môi trường. Biến <code>APP_ENV</code> vẫn hữu ích, nhưng chỉ để <em>gắn nhãn</em>: hiện trong log, trong dữ liệu giám sát, trên thanh tiêu đề màu cam của giao diện staging. Không có logic nghiệp vụ nào được rẽ nhánh theo nó.</p>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Đặt <code>NODE_ENV=staging</code> trên staging cho đúng tên môi trường.” <b>Thực tế:</b> <code>NODE_ENV</code> không phải tên môi trường. Nó là quy ước mà nhiều thư viện đọc để bật chế độ tối ưu. Express chẳng hạn coi mọi giá trị khác <code>production</code> là chế độ phát triển: cache template bị tắt, thông báo lỗi chi tiết hơn. Tài liệu chính thức của Node.js gọi việc đặt <code>NODE_ENV</code> khác <code>production</code> là một antipattern, vì test có thể qua với giá trị này và hỏng với giá trị kia.
+          <br><b>Hệ quả nếu hiểu sai:</b> staging chạy một chế độ mà production không bao giờ chạy. Lỗi chỉ có ở chế độ <code>production</code> của một thư viện sẽ lọt qua staging. Mọi môi trường đã deploy đều đặt <code>NODE_ENV=production</code>; tên môi trường đi vào <code>APP_ENV</code>.</p>
+      </aside>
+      <h4>Secret riêng, tài khoản riêng</h4>
+      <p>Sự cố ở phần mở đầu cho thấy “staging dùng secret của production” không chỉ là rủi ro lộ secret. Nó là một <b>đường nối</b> giữa hai môi trường đáng lẽ tách biệt: tải của staging trở thành tải của production, chi phí của staging thành chi phí của production. Hai quy tắc:</p>
+      <ol>
+        <li><b>Mỗi môi trường có bộ secret riêng, được sinh riêng.</b> Không chép file cấu hình giữa các môi trường. File của môi trường mới được tạo từ <code>.env.example</code> (Chương 1.3), mỗi secret được sinh mới. Như vậy “quên đổi” không thể xảy ra: không có giá trị cũ nào để quên.</li>
+        <li><b>Tách ở phía nhà cung cấp, không chỉ ở phía ứng dụng.</b> Mỗi môi trường dùng một tài khoản, project hay workspace riêng ở nhà cung cấp cloud, nhà cung cấp LLM, dịch vụ email, với hạn mức chi tiêu và giới hạn tốc độ riêng. Khi đó, kể cả nếu staging dùng nhầm key, key của staging cũng không chạm được tài nguyên của production.</li>
+      </ol>
+      <aside class="callout" data-kind="principle">
+        <p><b>Ranh giới giữa các môi trường phải được thực thi bởi hệ thống, không phải bởi sự cẩn thận của con người.</b> Tách tài khoản, tách mạng, tách secret, để một nhầm lẫn của con người bị chặn lại thay vì lan sang môi trường khác. Sự cẩn thận là lớp bảo vệ thứ hai, không phải lớp duy nhất.
+          <br><b>Ngoại lệ:</b> với dịch vụ mà mỗi tài khoản có chi phí cố định cao, hoặc nhà cung cấp không hỗ trợ tách, đội có thể dùng chung tài khoản cho staging và dev. Khi đó cần bù bằng key riêng có quyền hạn hẹp, và cảnh báo chi tiêu theo key.</p>
+      </aside>
+      <h4>Hàng rào môi trường lúc khởi động</h4>
+      <p>Tách tài khoản chặn được việc dùng nhầm key. Nhưng còn một kiểu nhầm khác: staging kết nối nhầm database của production, vì <code>DATABASE_URL</code> bị chép sai. Nếu hai database nằm ở hai mạng tách biệt, kết nối sẽ thất bại. Nếu chưa tách được mạng, ứng dụng có thể tự kiểm tra. Ý tưởng: database tự mang nhãn môi trường của nó, và ứng dụng từ chối khởi động nếu nhãn không khớp với <code>APP_ENV</code>.</p>
+      <pre><code>-- Chạy một lần khi tạo database của mỗi môi trường (không nằm trong migration chung)
+ALTER DATABASE eap SET eap.environment = 'production';   -- trên database production
+ALTER DATABASE eap SET eap.environment = 'staging';      -- trên database staging</code></pre>
+      <pre><code>// api/src/config/environment-guard.ts
+import type { Pool } from "pg";
+
+const ENVIRONMENTS = ["local", "ci", "staging", "production"] as const;
+export type AppEnv = (typeof ENVIRONMENTS)[number];
+
+export function parseAppEnv(value: string | undefined): AppEnv {
+  if (!value || !(ENVIRONMENTS as readonly string[]).includes(value)) {
+    throw new Error(`APP_ENV phải là một trong ${ENVIRONMENTS.join(", ")}, nhận được: ${value}`);
+  }
+  return value as AppEnv;
+}
+
+// Gọi trong main.ts, sau loadConfig() và trước khi nhận request
+export async function assertDatabaseMatchesEnvironment(pool: Pool, appEnv: AppEnv): Promise&lt;void&gt; {
+  // current_setting(..., true): trả NULL thay vì lỗi nếu database chưa được gắn nhãn
+  const { rows } = await pool.query&lt;{ env: string | null }&gt;(
+    "SELECT current_setting('eap.environment', true) AS env",
+  );
+  const dbEnv = rows[0]?.env ?? null;
+  if (dbEnv !== appEnv) {
+    // Dừng hẳn: chạy tiếp với database sai môi trường nguy hiểm hơn là không chạy
+    throw new Error(`Database thuộc môi trường "${dbEnv ?? "chưa gắn nhãn"}", nhưng APP_ENV="${appEnv}"`);
+  }
+}</code></pre>
+      <p>Đoạn kiểm tra này rẻ, chạy một lần khi khởi động, và chặn được cả hai chiều: staging trỏ nhầm vào production, và production trỏ nhầm vào staging. Nó cũng chặn script migration hay script seed chạy nhầm chỗ, nếu các script đó gọi cùng hàm kiểm tra.</p>
+      <aside class="callout" data-kind="opinion">
+        <p>Hàng rào kiểu này là lưới an toàn, không thay được việc tách mạng và tách tài khoản. Tôi vẫn khuyên thêm nó ngay cả khi đã tách mạng, vì chi phí chỉ là mười dòng code, còn kịch bản nó chặn là một trong những sự cố tệ nhất có thể xảy ra: script seed xóa dữ liệu “staging” mà thật ra là production. Nhãn môi trường phải được đặt bởi người tạo database, không nằm trong migration chung, nếu không chính migration sẽ gắn sai nhãn.</p>
+      </aside>
+      <h4>Cấu hình phía frontend</h4>
+      <p>Chương 1.3 đã chỉ ra rằng biến <code>VITE_*</code> bị đóng cứng vào bundle lúc build, mâu thuẫn với “build một lần”. EAP chọn cách đơn giản nhất: frontend gọi API bằng đường dẫn tương đối <code>/api</code>, nên cùng một bundle chạy được ở mọi môi trường mà không cần biến nào. Những thứ frontend thật sự cần biết theo môi trường, như nhãn “STAGING” trên thanh tiêu đề, được API trả về qua một endpoint cấu hình công khai lúc tải trang. Endpoint đó tuyệt đối không chứa secret.</p>
+      <aside class="callout" data-kind="note">
+        <p>Phần này dừng ở mức: secret nằm trong file trên máy chủ, quyền đọc hạn chế, mỗi môi trường một bộ. Secret manager (lưu tập trung, mã hóa, ghi lại ai đọc, xoay vòng tự động) là nội dung của Chương 6.8.</p>
+      </aside>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 Dữ liệu cho các môi trường không phải production</h3>
+      <p>Cùng một artifact, cùng cấu hình kiểu production, nhưng dữ liệu khác nhau thì hành vi vẫn khác nhau. Dữ liệu là khoảng cách khó lấp nhất giữa các môi trường, vì dữ liệu thật vừa là thứ giống production nhất, vừa là thứ không được phép mang ra khỏi production. Có ba nguồn dữ liệu, mỗi nguồn hợp với một mục đích.</p>
+      <h4>Seed: dữ liệu khởi tạo có chủ đích</h4>
+      <aside class="callout" data-kind="term" data-term="Seed Data" data-vi="Dữ liệu khởi tạo">
+        <p><strong>Dữ liệu khởi tạo (Seed Data)</strong> — tập dữ liệu nhỏ, được viết có chủ đích và lưu cùng mã nguồn, dùng để đưa một database mới vào trạng thái dùng được: vài tenant, vài người dùng với các vai trò khác nhau, vài tài liệu mẫu. Chạy lại nhiều lần phải cho cùng một kết quả.</p>
+      </aside>
+      <p>Seed tốt có bốn tính chất:</p>
+      <ul>
+        <li><b>Tất định:</b> cùng một seed cho cùng dữ liệu, nên test và hướng dẫn có thể nói “đăng nhập bằng <code>admin@tenant-a.test</code>”.</li>
+        <li><b>Idempotent:</b> chạy lại không tạo bản trùng (<code>INSERT … ON CONFLICT DO NOTHING</code>, như outbox ở Chương 1.10).</li>
+        <li><b>Có phiên bản cùng code:</b> đổi schema thì sửa seed trong cùng pull request.</li>
+        <li><b>Bao phủ các trường hợp khó:</b> tên có dấu tiếng Việt và ký tự Nhật, tài liệu PDF scan, người dùng bị khóa, tenant hết hạn mức. Seed chỉ có “happy path” thì chỉ test được happy path.</li>
+      </ul>
+      <p>Cần phân biệt seed với <b>dữ liệu tham chiếu</b>, như danh sách ngôn ngữ hỗ trợ hay các gói dịch vụ. Dữ liệu tham chiếu là một phần của hệ thống, phải có ở mọi môi trường kể cả production, nên nó đi qua migration (Chương 2.13). Seed thì không bao giờ chạy trên production: script seed của EAP gọi hàng rào môi trường ở mục 3.3 và từ chối chạy khi <code>APP_ENV=production</code>.</p>
+      <h4>Dữ liệu tổng hợp: khi cần quy mô</h4>
+      <p>Seed nhỏ không trả lời được câu hỏi về hiệu năng. Migration thêm index chạy 2 giây trên 1.000 dòng có thể khóa bảng nhiều phút trên 20 triệu dòng. Để đo, staging cần dữ liệu có <em>quy mô</em> và <em>phân bố</em> giống production: số tenant, số tài liệu mỗi tenant, độ dài hội thoại, tỉ lệ tenant lớn và nhỏ. Dữ liệu tổng hợp được sinh bằng script từ những thống kê đó. Chỉ thống kê tổng hợp được lấy ra khỏi production, không lấy bản ghi nào. Đây là cách <a href="c02.html">Chương 1.2</a> đề xuất khi đội thiếu “bộ dữ liệu giả lập tenant lớn trên staging”.</p>
+      <h4>Bản sao production: hấp dẫn và nguy hiểm</h4>
+      <p>Dữ liệu thật có những thứ không script nào nghĩ ra: tên người dùng dài 300 ký tự, tài liệu 900 trang, ký tự điều khiển trong tên file, dữ liệu cũ từ trước một lần đổi schema. Vì vậy đội nào cũng có lúc muốn “chép production xuống staging cho thật”. Rủi ro có ba loại:</p>
+      <ul>
+        <li><b>Pháp lý.</b> Dữ liệu cá nhân chỉ được xử lý cho mục đích đã nêu và trên cơ sở hợp pháp. Dùng nó để test là một mục đích mới. Ở Việt Nam, Luật Bảo vệ dữ liệu cá nhân (số 91/2025/QH15) có hiệu lực từ 1/1/2026. Ở châu Âu có GDPR. Hợp đồng với khách hàng doanh nghiệp, như các tenant của EAP, thường còn cấm rõ việc dùng dữ liệu của họ ngoài production.</li>
+        <li><b>Bảo mật.</b> Staging được bảo vệ kém hơn production: nhiều người có quyền hơn, ít giám sát hơn, đôi khi để mở để khách hàng xem demo. Dữ liệu thật trên staging là dữ liệu thật ở chỗ yếu nhất.</li>
+        <li><b>Tác dụng phụ.</b> Bản sao có email, số điện thoại, webhook thật. Một job chạy trên staging có thể gửi email tới khách hàng thật (Ví dụ 2).</li>
+      </ul>
+      <p>Nếu thật sự cần dữ liệu dựa trên production, nó phải được biến đổi trước khi rời production. Ở đây có hai khái niệm rất hay bị nhầm.</p>
+      <aside class="callout" data-kind="term" data-term="Data Anonymization" data-vi="Ẩn danh hóa dữ liệu">
+        <p><strong>Ẩn danh hóa dữ liệu (Data Anonymization)</strong> — biến đổi dữ liệu sao cho không thể xác định lại người mà dữ liệu nói về, kể cả khi kết hợp với thông tin khác mà người nắm dữ liệu có thể có được. Biến đổi này không đảo ngược được. Dữ liệu đã ẩn danh hóa thật sự không còn là dữ liệu cá nhân.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Pseudonymization" data-vi="Bí danh hóa dữ liệu">
+        <p><strong>Bí danh hóa dữ liệu (Pseudonymization)</strong> — thay các trường định danh trực tiếp (tên, email, số điện thoại) bằng giá trị thay thế, sao cho chỉ xác định lại được người thật khi có thêm một thông tin được giữ riêng (bảng ánh xạ, khóa băm). GDPR, Recital 26, nói rõ dữ liệu đã bí danh hóa vẫn là dữ liệu cá nhân.</p>
+      </aside>
+      <p>Thay email bằng giá trị băm của email là bí danh hóa, không phải ẩn danh hóa. Ai có danh sách email đều băm lại được và so khớp. Ngay cả xóa hết tên và email cũng chưa chắc đủ, vì các trường còn lại kết hợp với nhau có thể định danh một người:</p>
+      <ul>
+        <li>Latanya Sweeney (2000) ước tính khoảng 87% dân số Mỹ có thể được xác định duy nhất chỉ bằng ba trường: mã bưu chính, ngày sinh và giới tính.</li>
+        <li>Năm 2008, Narayanan và Shmatikov xác định lại được một số người dùng trong bộ dữ liệu đánh giá phim mà Netflix công bố cho cuộc thi Netflix Prize, dù tên đã bị xóa. Họ so khớp với các đánh giá công khai trên IMDb.</li>
+      </ul>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Đã thay tên và email bằng giá trị ngẫu nhiên, nên bản sao này an toàn để đưa lên staging.” <b>Thực tế:</b> định danh còn nằm ở nhiều chỗ khác. Kết hợp các trường còn lại (chức danh, phòng ban, ngày tham gia) có thể chỉ ra một người. Văn bản tự do chứa tên người. File đính kèm chứa cả hợp đồng. Với EAP, phần lớn dữ liệu là nội dung tài liệu và hội thoại của khách hàng, tức là văn bản tự do. Không có cách biến đổi tự động nào đảm bảo ẩn danh hóa loại dữ liệu này.
+          <br><b>Hệ quả nếu hiểu sai:</b> tin rằng mình đã tuân thủ trong khi vẫn đang xử lý dữ liệu cá nhân ngoài mục đích; một sự cố lộ dữ liệu từ staging vẫn là sự cố lộ dữ liệu cá nhân.</p>
+      </aside>
+      <aside class="callout" data-kind="principle">
+        <p><b>Dữ liệu production không rời production, trừ khi đã được biến đổi đến mức không còn là dữ liệu cá nhân hay dữ liệu bí mật của khách hàng, và việc biến đổi đó đã được người có thẩm quyền duyệt.</b> Mặc định là dữ liệu tổng hợp. Dữ liệu dựa trên production là ngoại lệ phải có lý do.
+          <br><b>Ngoại lệ:</b> khi điều tra một sự cố chỉ tái hiện được với một bản ghi cụ thể, việc điều tra nên diễn ra <em>trong</em> production, với quyền truy cập tạm thời và có ghi lại (mục 3.7), thay vì mang bản ghi ra ngoài. Với sao lưu và khôi phục, bản sao nằm trong vùng được bảo vệ như production, nên không thuộc phạm vi nguyên tắc này.</p>
+      </aside>
+      <aside class="callout" data-kind="context">
+        <p>Chương này không thay thế tư vấn pháp lý. Điều gì được phép với dữ liệu cá nhân phụ thuộc luật áp dụng (nơi đặt dữ liệu, quốc tịch của người dùng), hợp đồng với khách hàng và sự đồng ý đã thu thập. Vai trò của kiến trúc sư là thiết kế hệ thống sao cho lựa chọn mặc định là an toàn: staging không có đường nhận dữ liệu production, thay vì dựa vào việc mọi người nhớ quy định.</p>
+      </aside>
+      <h4>Chặn tác dụng phụ ra thế giới thật</h4>
+      <p>Dù dữ liệu là tổng hợp, môi trường không phải production vẫn có thể chạm vào thế giới thật qua các tích hợp. Mỗi kênh đi ra ngoài cần một cơ chế chặn:</p>
+      <table>
+        <thead><tr><th style="width:22%">Kênh</th><th>Cách chặn trên staging và máy dev</th></tr></thead>
+        <tbody>
+          <tr><td>Email</td><td>Gửi vào hộp thư giả (như Mailpit ở mục 3.2); hoặc chỉ cho phép gửi tới tên miền của công ty, mọi địa chỉ khác bị bỏ và ghi log</td></tr>
+          <tr><td>Thanh toán</td><td>Chế độ test của cổng thanh toán. Nhiều nhà cung cấp tách test và live ngay trên key: khóa của Stripe bắt đầu bằng <code>sk_test_</code> hoặc <code>sk_live_</code>, nên ứng dụng có thể từ chối khởi động nếu staging nhận một khóa live</td></tr>
+          <tr><td>LLM</td><td>Project riêng với hạn mức chi tiêu thấp; trên máy dev có thể dùng bản giả lập trả lời cố định cho test tự động</td></tr>
+          <tr><td>Webhook tới đối tác</td><td>Endpoint sandbox của đối tác, hoặc một dịch vụ nhận webhook để xem</td></tr>
+          <tr><td>SMS, thông báo đẩy</td><td>Tắt, hoặc chỉ gửi tới danh sách số và thiết bị nội bộ</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 Tách deploy khỏi phát hành: feature flag</h3>
+      <p>Cho tới đây, deploy và phát hành là một: code mới lên production thì người dùng thấy tính năng mới. Điều này tạo áp lực sai chỗ. Tính năng chưa xong thì không được merge, nên nhánh code sống lâu và khó merge. Tính năng có lỗi thì phải rollback cả bản deploy, kéo theo mọi thay đổi khác đi cùng.</p>
+      <aside class="callout" data-kind="term" data-term="Feature Flag" data-vi="Cờ tính năng">
+        <p><strong>Cờ tính năng (Feature Flag, Feature Toggle)</strong> — một điểm rẽ nhánh trong code mà giá trị được quyết định lúc chạy, từ bên ngoài code, cho phép bật hoặc tắt một hành vi mà không cần deploy lại. Giá trị có thể khác nhau theo môi trường, theo tenant, theo người dùng hoặc theo tỉ lệ.</p>
+      </aside>
+      <p>Với cờ, code của tính năng mới được deploy lên production ở trạng thái tắt. Việc phát hành trở thành một quyết định riêng: bật cho đội nội bộ, rồi cho một tenant thử nghiệm, rồi cho tất cả. Có lỗi thì tắt cờ trong vài giây, không cần rollback.</p>
+      <h4>Bốn loại cờ</h4>
+      <p>Pete Hodgson (martinfowler.com, 2017) phân loại cờ theo mục đích, vì mỗi loại có tuổi thọ và cách quản lý khác nhau:</p>
+      <table>
+        <thead><tr><th style="width:18%">Loại</th><th>Mục đích</th><th style="width:20%">Tuổi thọ</th><th style="width:24%">Ví dụ ở EAP</th></tr></thead>
+        <tbody>
+          <tr><td><b>Release</b></td><td>Giấu tính năng chưa xong hoặc đang phát hành dần</td><td>Ngày tới vài tuần; phải xóa khi phát hành xong</td><td><code>chat.citations-v2</code></td></tr>
+          <tr><td><b>Experiment</b></td><td>Chia người dùng thành nhóm để so sánh</td><td>Đủ lâu để có kết quả thống kê</td><td>Hai cách trình bày trích dẫn</td></tr>
+          <tr><td><b>Ops</b> (kill switch)</td><td>Tắt nhanh một hành vi tốn kém hoặc rủi ro khi hệ thống gặp áp lực</td><td>Có thể tồn tại lâu dài</td><td><code>documents.ocr-enabled</code>: tắt OCR khi hàng đợi quá dài</td></tr>
+          <tr><td><b>Permissioning</b></td><td>Mở tính năng cho một nhóm người dùng hoặc khách hàng</td><td>Lâu dài</td><td>Tính năng beta cho tenant đăng ký thử</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Cờ, cấu hình và dữ liệu nghiệp vụ là ba thứ khác nhau.</b> Cấu hình mô tả <em>môi trường</em> (địa chỉ database, key): đổi khi môi trường đổi, thường cần khởi động lại. Cờ mô tả <em>trạng thái phát hành</em> của một hành vi: đổi lúc chạy, và phần lớn sẽ bị xóa. Còn “gói Free được hỏi 100 câu mỗi tháng” là <em>quy tắc nghiệp vụ</em> (Chương 1.3): nó thuộc về code hoặc dữ liệu có quản lý, không nên giả làm cờ. Cờ permissioning sống lâu năm thường là dấu hiệu nó đáng lẽ phải là một phần của mô hình quyền hoặc mô hình gói dịch vụ.</p>
+      </aside>
+      <h4>Một cài đặt đủ dùng</h4>
+      <p>EAP chưa cần dịch vụ quản lý cờ. Một bảng trong PostgreSQL và một cache ngắn là đủ cho giai đoạn này:</p>
+      <pre><code>-- migration: bảng cờ, giá trị mặc định và giá trị riêng theo tenant
+CREATE TABLE feature_flags (
+  key          text PRIMARY KEY,                -- 'chat.citations-v2'
+  kind         text NOT NULL CHECK (kind IN ('release', 'experiment', 'ops', 'permission')),
+  enabled      boolean NOT NULL DEFAULT false,  -- giá trị mặc định cho mọi tenant
+  owner        text NOT NULL,                   -- ai chịu trách nhiệm xóa cờ
+  remove_by    date,                            -- bắt buộc với cờ release
+  description  text NOT NULL
+);
+CREATE TABLE feature_flag_overrides (
+  flag_key   text REFERENCES feature_flags(key) ON DELETE CASCADE,
+  tenant_id  uuid NOT NULL,
+  enabled    boolean NOT NULL,
+  PRIMARY KEY (flag_key, tenant_id)
+);</code></pre>
+      <pre><code>// api/src/shared/flags.ts
+type FlagState = { enabled: boolean; overrides: Map&lt;string, boolean&gt; };
+
+export class FeatureFlags {
+  private cache = new Map&lt;string, FlagState&gt;();
+  private loadedAt = 0;
+
+  constructor(private readonly loader: () =&gt; Promise&lt;Map&lt;string, FlagState&gt;&gt;,
+              private readonly ttlMs = 30_000) {}
+
+  // Gọi một lần ở đầu request; kết quả được gắn vào context và dùng suốt request
+  async snapshot(tenantId: string): Promise&lt;(key: string) =&gt; boolean&gt; {
+    if (Date.now() - this.loadedAt &gt; this.ttlMs) {
+      try {
+        this.cache = await this.loader();
+        this.loadedAt = Date.now();
+      } catch {
+        // Không tải được: giữ giá trị cũ; nếu chưa từng tải, mọi cờ coi như tắt
+      }
+    }
+    const view = new Map([...this.cache].map(([k, s]) =&gt; [k, s.overrides.get(tenantId) ?? s.enabled]));
+    return (key) =&gt; view.get(key) ?? false;      // cờ không tồn tại = tắt
+  }
+}</code></pre>
+      <p>Ba quyết định thiết kế đáng chú ý:</p>
+      <ul>
+        <li><b>Mặc định an toàn là tắt.</b> Cờ không tồn tại, hay không tải được bảng cờ, đều cho kết quả “tắt”. Tính năng mới không bao giờ vô tình bật vì lỗi hạ tầng. Với cờ ops kiểu kill switch, cần nghĩ ngược lại: “bật” nghĩa là hành vi bình thường, nên đặt tên cờ sao cho giá trị mặc định là trạng thái an toàn.</li>
+        <li><b>Đánh giá một lần cho mỗi request.</b> Nếu cờ đổi giữa chừng, một request không được nửa đầu chạy logic cũ, nửa sau chạy logic mới. Frontend cũng nhận ảnh chụp cờ từ cùng nguồn, thay vì tự đánh giá riêng (Ví dụ 3).</li>
+        <li><b>Mỗi cờ có chủ và hạn xóa.</b> Cột <code>owner</code> và <code>remove_by</code> biến nợ cờ thành thứ nhìn thấy được. Một kiểm tra hằng tuần liệt kê cờ release đã quá hạn.</li>
+      </ul>
+      <h4>Nợ cờ và bài học Knight Capital</h4>
+      <p>Mỗi cờ nhân đôi số đường đi của code. Mười cờ độc lập tạo ra 1.024 tổ hợp mà không ai test hết. Cờ release không được xóa sau khi phát hành để lại code chết, và code chết có thể sống lại.</p>
+      <aside class="callout" data-kind="case">
+        <p><b>Knight Capital, 1/8/2012.</b> Theo lệnh xử phạt của Ủy ban Chứng khoán Mỹ (SEC) năm 2013, Knight Capital triển khai code mới cho hệ thống định tuyến lệnh SMARS. Code mới <b>dùng lại một cờ</b> từng dùng để kích hoạt một chức năng cũ tên Power Peg. Chức năng này đã ngừng dùng nhiều năm nhưng code vẫn còn. Kỹ thuật viên chép code mới lên bảy trong tám máy chủ, <b>bỏ sót một máy</b>. Khi thị trường mở cửa, các lệnh mang cờ đó tới máy thứ tám kích hoạt Power Peg. Hệ thống gửi hàng triệu lệnh ngoài ý muốn trong khoảng 45 phút, gây lỗ hơn 460 triệu USD. Vài ngày sau, Knight phải nhận vốn khẩn cấp từ nhóm nhà đầu tư để tồn tại, và năm sau sáp nhập vào công ty khác.</p>
+        <p>Ba bài học áp dụng trực tiếp cho chương này: không dùng lại cờ cũ cho ý nghĩa mới; xóa code chết cùng lúc xóa cờ; và các máy trong <em>cùng một môi trường</em> cũng phải chạy cùng một artifact, được kiểm chứng tự động chứ không dựa vào thao tác tay.</p>
+      </aside>
+      <aside class="callout" data-kind="note">
+        <p>Phát hành dần theo tỉ lệ phần trăm, canary, A/B testing có thống kê và dịch vụ quản lý cờ (cùng chuẩn mở OpenFeature) thuộc Chương 6.15. Chương này dừng ở cờ bật/tắt theo môi trường và theo tenant.</p>
+      </aside>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 Build một lần, đưa qua nhiều môi trường</h3>
+      <p>Chương 1.3 nêu nguyên lý “build một lần”, Chương 1.11 cho nó hình dạng cụ thể: image gắn tag theo commit. Phần này ghép lại thành một quy trình.</p>
+      <aside class="callout" data-kind="term" data-term="Release Promotion" data-vi="Thăng cấp bản phát hành">
+        <p><strong>Thăng cấp bản phát hành (Release Promotion)</strong> — quy trình đưa <em>cùng một artifact</em>, không build lại, lần lượt qua các môi trường. Artifact chỉ được lên môi trường tiếp theo khi đã qua các kiểm tra của môi trường trước. Giữa các môi trường chỉ có cấu hình và dữ liệu thay đổi.</p>
+      </aside>
+      <p>Quy trình của EAP sau chương này:</p>
+      <ol>
+        <li><b>Build:</b> mỗi commit trên nhánh chính được build thành image <code>eap/api:&lt;sha&gt;</code> và <code>eap/web:&lt;sha&gt;</code>, chạy test, đẩy lên registry. Ghi lại digest.</li>
+        <li><b>Staging:</b> deploy tự động image đó lên staging. Chạy migration. Chạy smoke test: đăng nhập bằng tài khoản seed, upload một tài liệu mẫu, hỏi một câu, kiểm tra có trích dẫn. Chạy bộ câu hỏi đánh giá chất lượng (Chương 1.2).</li>
+        <li><b>Duyệt:</b> một người trong đội xem kết quả, quyết định đưa lên production. Ghi lại ai duyệt.</li>
+        <li><b>Production:</b> deploy <em>cùng digest</em>. Chạy migration (đã chạy thành công trên staging). Kiểm tra <code>/health</code> và tỉ lệ lỗi trong 10 phút.</li>
+        <li><b>Ghi sổ:</b> môi trường nào đang chạy digest nào, deploy lúc nào, ai duyệt. Rollback là deploy lại digest trước đó trong sổ.</li>
+      </ol>
+      <p>Hai điểm hay bị bỏ qua:</p>
+      <ul>
+        <li><b>Đưa lên production bằng digest, không chỉ bằng tag.</b> Tag theo commit là quy ước không gán lại, nhưng registry không cấm gán lại. Digest thì không thể trỏ tới nội dung khác. Kiểm tra digest trên production khớp với digest đã qua staging là cách chắc chắn nhất để biết “thứ đã test chính là thứ đang chạy”.</li>
+        <li><b>Sửa gấp cũng đi qua cùng quy trình.</b> Khi production lỗi, sửa trực tiếp trên máy chủ là cách nhanh nhất để cầm máu, nhưng nó tạo ra đúng trôi lệch cấu hình của Chương 1.11. Quy trình nên có một làn nhanh: bỏ bớt bước chờ, giữ các bước kiểm tra. Không nên có một làn vòng qua quy trình.</li>
+      </ul>
+      <aside class="callout" data-kind="principle">
+        <p><b>Thứ đã được kiểm tra phải chính là thứ được phát hành.</b> Mọi bước làm artifact thay đổi giữa staging và production, như build lại, cài lại dependency hay sửa file trên máy chủ, đều làm kết quả kiểm tra trên staging mất giá trị.
+          <br><b>Ngoại lệ:</b> những thứ buộc phải khác theo môi trường và đã được thiết kế để khác: cấu hình, secret, dữ liệu. Chúng nằm ngoài artifact, và đó chính là lý do tách chúng ra.</p>
+      </aside>
+    </div>
+
+    <!-- 3.7 -->
+    <div class="concept">
+      <h3>3.7 Ai được chạm vào production</h3>
+      <p>Ở staging, ai trong đội cũng có thể đăng nhập máy chủ, đọc log, chạy lệnh SQL. Ở production, cùng những quyền đó mang theo ba rủi ro: nhầm lẫn của con người, tài khoản bị chiếm, và vi phạm cam kết với khách hàng về việc ai được xem dữ liệu của họ.</p>
+      <aside class="callout" data-kind="case">
+        <p><b>GitLab.com, 31/1/2017.</b> Theo báo cáo sau sự cố của GitLab, một kỹ sư đang khắc phục sự cố sao chép giữa hai máy database. Đêm khuya, sau nhiều giờ làm việc, người này chạy lệnh xóa thư mục dữ liệu, định chạy trên máy phụ <code>db2</code> nhưng thực tế chạy trên máy chính <code>db1</code>. Lệnh được dừng khi khoảng 300 GB chỉ còn khoảng 4,5 GB. Các cơ chế sao lưu khác hóa ra không hoạt động như mong đợi. Dữ liệu được khôi phục từ một snapshot được tạo thủ công khoảng 6 giờ trước đó. Thay đổi trong khoảng thời gian đó, ước tính trên khoảng 5.000 project, 5.000 bình luận và 700 tài khoản mới, bị mất.</p>
+        <p>Bài học không phải là “kỹ sư đó bất cẩn”. Hai cửa sổ terminal trông giống hệt nhau, quyền xóa thư mục dữ liệu của máy chính có sẵn trong tay, và không có bước xác nhận nào phân biệt máy chính với máy phụ. Hệ thống đã cho phép một nhầm lẫn rất con người trở thành thảm họa.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Break-glass Access" data-vi="Truy cập khẩn cấp">
+        <p><strong>Truy cập khẩn cấp (Break-glass Access)</strong> — cơ chế cấp quyền cao vượt quy trình thông thường khi có sự cố khẩn cấp, với điều kiện mọi lần dùng đều được ghi lại, phát cảnh báo ngay cho người khác, giới hạn thời gian, và phải được rà soát sau đó. Tên gọi lấy từ hình ảnh “đập kính lấy chìa khóa” của hộp cứu hỏa.</p>
+      </aside>
+      <p>Các thực hành, xếp từ dễ tới khó:</p>
+      <ul>
+        <li><b>Không có tài khoản dùng chung.</b> Mỗi người một tài khoản, để log trả lời được “ai đã làm”.</li>
+        <li><b>Quyền đọc là mặc định, quyền ghi là ngoại lệ.</b> Đa số việc điều tra chỉ cần log, dữ liệu giám sát và một bản sao chỉ đọc của database. Quyền chạy lệnh ghi trên database production được cấp tạm thời, khi có lý do.</li>
+        <li><b>Mọi thay đổi đi qua pipeline.</b> Không ai cần SSH vào máy production để deploy hay sửa cấu hình. SSH còn lại cho điều tra và cho truy cập khẩn cấp.</li>
+        <li><b>Dấu hiệu nhìn thấy được.</b> Dấu nhắc của terminal trên production có màu đỏ và ghi rõ tên môi trường. Giao diện quản trị của staging có thanh màu cam. Script nguy hiểm yêu cầu gõ lại tên môi trường để xác nhận.</li>
+        <li><b>Truy cập khẩn cấp có ghi lại.</b> Khi cần quyền cao lúc 2 giờ sáng, người trực có thể lấy ngay, nhưng cả đội nhận thông báo và buổi rà soát sau sự cố xem lại mọi lệnh đã chạy.</li>
+        <li><b>Truy cập dữ liệu khách hàng cần lý do được ghi lại.</b> Mỗi lần nhân viên xem tài liệu của tenant, ví dụ để điều tra một câu trả lời sai, hệ thống ghi lại ai xem, xem gì, vì sao. Hợp đồng doanh nghiệp thường yêu cầu điều này, và khách hàng có thể đòi xem nhật ký đó.</li>
+      </ul>
+      <aside class="callout" data-kind="opinion">
+        <p>Với một đội 6 người như EAP, tôi không khuyên dựng ngay một hệ thống cấp quyền theo yêu cầu phức tạp. Hai thay đổi rẻ mà hiệu quả nhất là: bỏ tài khoản dùng chung và tách quyền đọc khỏi quyền ghi; đưa deploy vào pipeline để không ai cần SSH cho việc thường ngày. Phần còn lại tăng dần theo số khách hàng doanh nghiệp và yêu cầu tuân thủ. Đội nhỏ thường lo rằng giới hạn quyền làm chậm xử lý sự cố. Kinh nghiệm cho thấy cái làm chậm nhất là không biết ai đã đổi gì. Giới hạn quyền và ghi lại thao tác giải quyết đúng vấn đề đó.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 Thang môi trường</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  D["Máy dev<br/>Code có làm đúng ý mình không?<br/>dữ liệu seed · hộp thư giả"]
+  C["CI<br/>Có phá vỡ gì không? Build được artifact không?<br/>database tạo mới mỗi lần chạy"]
+  S["Staging<br/>Artifact này deploy, migrate, chạy được không?<br/>dữ liệu tổng hợp có quy mô · tài khoản riêng"]
+  P["Production<br/>Người dùng thật có nhận được giá trị không?<br/>dữ liệu thật · quyền truy cập hạn chế"]
+  D -->|"push, mở pull request"| C
+  C -->|"merge: build image một lần"| S
+  S -->|"duyệt: cùng digest"| P
+  classDef cheap fill:#e6f4ea,stroke:#2f9e44,color:#1d2026
+  classDef mid fill:#fff3d6,stroke:#d9480f,color:#1d2026
+  classDef prod fill:#ffe3e3,stroke:#c92a2a,color:#1d2026
+  class D,C cheap
+  class S mid
+  class P prod
+      </pre>
+      <figcaption>Mỗi bậc trả lời một câu hỏi mà bậc trước không trả lời được. Càng lên cao, chi phí của lỗi càng lớn (từ xanh tới đỏ), nên mỗi bậc phải bắt được loại lỗi của nó trước khi chuyển tiếp.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Điều đáng chú ý là thứ đi qua các mũi tên. Từ CI trở lên, thứ di chuyển là một artifact đã build, không phải mã nguồn. Những gì thay đổi ở mỗi bậc nằm trong dòng thứ ba của mỗi khối: dữ liệu, tài khoản, quyền truy cập. Đó là các khác biệt có chủ đích.</p>
+
+    <h3>4.2 Promotion: một digest, nhiều bộ cấu hình</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  B["CI build<br/>eap/api:3f9c2e1 · digest sha256:9e1c…"]
+  R["Registry"]
+  S["Staging<br/>image + cấu hình staging<br/>+ dữ liệu tổng hợp"]
+  K{"Migration, smoke test,<br/>bộ câu hỏi đánh giá"}
+  A["Người duyệt<br/>ghi lại ai, khi nào"]
+  P["Production<br/>cùng digest + cấu hình production<br/>+ dữ liệu thật"]
+  X["Dừng · sửa · commit mới"]
+  L["Sổ deploy<br/>môi trường, digest, thời điểm, người duyệt"]
+  CS["/etc/eap của staging"]
+  CP["/etc/eap của production"]
+  B --> R --> S --> K
+  K -->|"đạt"| A --> P --> L
+  K -->|"không đạt"| X
+  CS -.-> S
+  CP -.-> P
+  classDef cfg fill:#e8f0fe,stroke:#3b5bdb,color:#1d2026
+  class CS,CP cfg
+      </pre>
+      <figcaption>Artifact đi theo đường liền và không bao giờ được build lại. Cấu hình (màu xanh) đi theo đường đứt, riêng cho từng môi trường. Kết quả kiểm tra trên staging chỉ có giá trị vì production nhận đúng digest đã được kiểm tra.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Khi production gặp lỗi mà staging không gặp, sơ đồ này giới hạn chỗ cần tìm. Artifact giống nhau, nên nguyên nhân nằm ở đường đứt (cấu hình), ở dữ liệu, hoặc ở lưu lượng. Không có khả năng thứ tư là “bản build khác”. Đây là giá trị thực tế lớn nhất của build một lần: nó loại bỏ cả một nhóm giả thuyết khi điều tra.</p>
+
+    <h3>4.3 Cô lập tài nguyên theo môi trường</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  SA["API staging<br/>APP_ENV=staging"]
+  SG["Hàng rào môi trường<br/>eap.environment = staging?"]
+  SD["PostgreSQL staging<br/>dữ liệu tổng hợp"]
+  SL["Project LLM staging<br/>hạn mức chi tiêu thấp"]
+  SM["Hộp thư giả hoặc<br/>chỉ tên miền công ty"]
+  PA["API production<br/>APP_ENV=production"]
+  PG["Hàng rào môi trường<br/>eap.environment = production?"]
+  PD["PostgreSQL production<br/>dữ liệu khách hàng"]
+  PL["Project LLM production<br/>giới hạn tốc độ riêng"]
+  PM["Dịch vụ email thật"]
+  SA --> SG --> SD
+  SA --> SL
+  SA --> SM
+  PA --> PG --> PD
+  PA --> PL
+  PA --> PM
+  classDef st fill:#fff3d6,stroke:#d9480f,color:#1d2026
+  classDef pr fill:#ffe3e3,stroke:#c92a2a,color:#1d2026
+  classDef guard fill:#e8f0fe,stroke:#3b5bdb,color:#1d2026
+  class SA,SD,SL,SM st
+  class PA,PD,PL,PM pr
+  class SG,PG guard
+      </pre>
+      <figcaption>Sau sự cố ở phần mở đầu, giữa hai hàng không còn đường nối nào: mỗi môi trường có database, project LLM và kênh email riêng. Hàng rào khi khởi động (màu xanh) chặn trường hợp địa chỉ database bị cấu hình nhầm.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Trước sự cố, ô “Project LLM production” có một mũi tên từ “API staging”, vì staging dùng key của production. Mũi tên đó không thể vẽ được nữa: key của staging thuộc một project khác, nên kể cả nếu ai đó chép nhầm, nó cũng không chạm được giới hạn tốc độ hay hóa đơn của production. Đây là nguyên lý ở mục 3.3: ranh giới được hệ thống thực thi, không phụ thuộc trí nhớ của con người.</p>
+
+    <h3>4.4 Vòng đời của một release flag</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  F1["Tạo cờ: mặc định tắt<br/>có owner và remove_by"]
+  F2["Deploy code lên production<br/>cờ tắt: người dùng không thấy gì"]
+  F3["Bật cho tenant nội bộ của đội"]
+  F4["Bật cho 3 tenant thử nghiệm"]
+  F5["Bật mặc định cho mọi tenant"]
+  F6["Xóa nhánh code cũ và xóa cờ<br/>trước ngày remove_by"]
+  OFF["Có lỗi: tắt cờ trong vài giây<br/>không cần rollback bản deploy"]
+  F1 --> F2 --> F3 --> F4 --> F5 --> F6
+  F3 -.-> OFF
+  F4 -.-> OFF
+  F5 -.-> OFF
+  classDef warn fill:#ffe3e3,stroke:#c92a2a,color:#1d2026
+  classDef done fill:#e6f4ea,stroke:#2f9e44,color:#1d2026
+  class OFF warn
+  class F6 done
+      </pre>
+      <figcaption>Deploy (bước 2) và phát hành (bước 3 tới 5) là hai việc khác nhau. Bước cuối, xóa cờ, là bước hay bị quên nhất, và là nguồn gốc của nợ cờ.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Đường đứt về ô “tắt cờ” là lý do chính để dùng cờ: khi tính năng mới có vấn đề, chỉ tính năng đó bị tắt, còn mọi thay đổi khác trong cùng bản deploy vẫn chạy. Ô màu xanh ở cuối chuỗi nhắc rằng một cờ release chưa bị xóa là một việc chưa xong.</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — EAP: sau sự cố “staging dùng nhầm API key production”</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> Sự cố ở phần mở đầu. EAP có ba môi trường: máy dev của từng người, staging (một máy chủ 2 vCPU, 4 GB như production) và production. Cả hai máy chủ đều chạy Compose theo Chương 1.11. Các số liệu trong ví dụ là minh họa.</p>
+    </aside>
+    <p><b>Bước 1 — Dòng thời gian.</b> Đội viết báo cáo sau sự cố theo tinh thần không đổ lỗi: mục tiêu là tìm điều kiện cho phép sự cố xảy ra, không tìm người có lỗi.</p>
+    <table>
+      <thead><tr><th style="width:22%">Thời điểm</th><th>Sự kiện</th></tr></thead>
+      <tbody>
+        <tr><td>3 tuần trước</td><td>Dựng lại máy staging theo Chương 1.11. File <code>api.env</code> được chép từ production rồi sửa <code>DATABASE_URL</code></td></tr>
+        <tr><td>2 tháng trước</td><td>Database staging được khôi phục từ bản sao lưu production “để có dữ liệu thật”</td></tr>
+        <tr><td>Ngày N, 22:00</td><td>Bắt đầu test tải trên staging: 50.000 câu hỏi, dự kiến xong lúc 6:00</td></tr>
+        <tr><td>Ngày N+1, 7:30</td><td>Test tải chạy chậm hơn dự kiến, vẫn còn chạy. Người dùng production bắt đầu vào làm việc</td></tr>
+        <tr><td>8:10</td><td>Hai tenant báo lỗi “Hệ thống đang bận”. Log production: <code>429</code> từ nhà cung cấp LLM</td></tr>
+        <tr><td>8:50</td><td>Phát hiện staging dùng key production. Dừng test tải; production hồi phục sau vài phút</td></tr>
+        <tr><td>Ngày N+2</td><td>Khi điều tra, phát hiện database staging chứa dữ liệu thật</td></tr>
+      </tbody>
+    </table>
+    <p><b>Bước 2 — Nguyên nhân gốc.</b> Mỗi nguyên nhân là một điều kiện. Thiếu bất kỳ điều kiện nào trong ba điều đầu, sự cố đã không xảy ra.</p>
+    <ol>
+      <li>Cấu hình của môi trường mới được tạo bằng cách chép từ môi trường khác, nên có giá trị cũ để quên đổi.</li>
+      <li>Staging và production dùng chung một tài khoản ở nhà cung cấp LLM, nên chung giới hạn tốc độ và chung hóa đơn.</li>
+      <li>Không có gì trong hệ thống phát hiện được nhầm lẫn: ứng dụng không kiểm tra, không có cảnh báo chi tiêu theo môi trường.</li>
+      <li>Thêm, độc lập với ba điều trên: không có quy định nào về dữ liệu cho staging, và mọi người trong đội đều có quyền vào staging.</li>
+    </ol>
+    <p><b>Bước 3 — Thiết kế lại các môi trường.</b></p>
+    <table>
+      <thead><tr><th style="width:15%"></th><th>Máy dev</th><th>CI</th><th>Staging</th><th>Production</th></tr></thead>
+      <tbody>
+        <tr><td>Hạ tầng</td><td><code>compose.dev.yaml</code></td><td>Container tạo mới mỗi lần chạy</td><td>1 máy chủ, như production</td><td>1 máy chủ</td></tr>
+        <tr><td>Dữ liệu</td><td>Seed</td><td>Seed, xóa sau khi chạy</td><td>Tổng hợp: 40 tenant theo phân bố của production; tài liệu từ kho văn bản công khai</td><td>Thật</td></tr>
+        <tr><td>LLM</td><td>Bản giả lập cho test; project dev, hạn mức rất thấp, khi cần thử thật</td><td>Bản giả lập</td><td>Project staging, hạn mức 200 USD/tháng, <b>cùng model với production</b></td><td>Project production</td></tr>
+        <tr><td>Email</td><td>Mailpit</td><td>Không gửi</td><td>Chỉ tới tên miền của công ty</td><td>Dịch vụ email thật</td></tr>
+        <tr><td>Deploy</td><td>Developer</td><td>Tự động</td><td>Tự động sau merge</td><td>Có người duyệt, cùng digest</td></tr>
+        <tr><td>Truy cập</td><td>Developer</td><td>Pipeline</td><td>Cả đội, trừ thực tập sinh không có quyền SSH</td><td>2 người có quyền ghi; mọi người có quyền đọc log và dữ liệu giám sát</td></tr>
+      </tbody>
+    </table>
+    <p>Ma trận cấu hình, chỉ ghi các biến có liên quan:</p>
+    <table>
+      <thead><tr><th style="width:26%">Biến</th><th>Máy dev</th><th>Staging</th><th>Production</th><th style="width:12%">Secret?</th></tr></thead>
+      <tbody>
+        <tr><td><code>APP_ENV</code></td><td><code>local</code></td><td><code>staging</code></td><td><code>production</code></td><td>Không</td></tr>
+        <tr><td><code>NODE_ENV</code></td><td colspan="3"><code>production</code> ở cả staging và production. Trên máy dev, công cụ phát triển có thể tự đặt giá trị khác, nhưng code của EAP không rẽ nhánh theo biến này</td><td>Không</td></tr>
+        <tr><td><code>LLM_MODEL</code></td><td>Tùy người</td><td colspan="2">Giống nhau, đổi cùng lúc qua promotion</td><td>Không</td></tr>
+        <tr><td><code>LLM_API_KEY</code></td><td>Key của project dev</td><td>Key của project staging</td><td>Key của project production</td><td>Có, sinh riêng</td></tr>
+        <tr><td><code>EMAIL_ALLOWED_DOMAINS</code></td><td>Không dùng (Mailpit)</td><td>Tên miền công ty</td><td>Để trống = không giới hạn</td><td>Không</td></tr>
+        <tr><td><code>DATABASE_URL</code></td><td>Database trong Compose</td><td>Database staging</td><td>Database production</td><td>Có, sinh riêng</td></tr>
+        <tr><td><code>SESSION_SECRET</code></td><td>Giá trị giả trong <code>dev.env</code></td><td colspan="2">Sinh mới cho mỗi môi trường, không bao giờ giống nhau</td><td>Có</td></tr>
+      </tbody>
+    </table>
+    <p><b>Bước 4 — Các thay đổi, gắn với từng nguyên nhân.</b></p>
+    <ul>
+      <li><b>(1)</b> Script <code>deploy/new-env.sh</code> tạo file cấu hình từ <code>.env.example</code>, sinh mới mọi secret, và từ chối chạy nếu file đích đã tồn tại. Hướng dẫn dựng môi trường ghi rõ: không chép cấu hình giữa môi trường.</li>
+      <li><b>(2)</b> Tách project LLM theo môi trường, mỗi project có hạn mức chi tiêu và cảnh báo khi đạt 50% và 80%. Làm tương tự với dịch vụ email.</li>
+      <li><b>(3)</b> Hàng rào môi trường (mục 3.3) trong API, script migration và script seed. Ngoài ra, log của mỗi lời gọi LLM ghi kèm <code>APP_ENV</code>, và bảng điều khiển chi phí tách theo môi trường.</li>
+      <li><b>(4)</b> Xóa database staging, dựng lại bằng bộ sinh dữ liệu tổng hợp. Báo cho người phụ trách pháp lý để đánh giá: đây có phải là một sự cố dữ liệu cá nhân cần xử lý theo quy định và hợp đồng hay không. Rà soát log truy cập máy staging trong hai tháng. Quy định mới: dữ liệu production không được khôi phục vào môi trường khác. Quy định này được thực thi bằng việc chỉ hai người có quyền đọc bản sao lưu production.</li>
+    </ul>
+    <p><b>Kết quả.</b> Test tải được chạy lại. Lần này nó tốn tiền của project staging và dừng khi chạm hạn mức, thay vì lấn sang production. Lần dựng môi trường tiếp theo, cho máy chủ ở khu vực thứ hai của Chương 1.11, mất 20 phút để tạo cấu hình, không có giá trị nào được chép.</p>
+    <p><b>Còn lại.</b> Bộ dữ liệu tổng hợp chưa có những tài liệu “xấu” như PDF scan nghiêng hay file gần 50 MB, nên đội bổ sung dần mỗi khi production gặp một loại tài liệu mới. Họ dùng mô tả của tài liệu, không dùng chính tài liệu đó.</p>
+
+    <h3>Ví dụ 2 — E-commerce: staging gửi email cho khách hàng thật</h3>
+    <p><b>Bối cảnh.</b> Một sàn thương mại điện tử khôi phục database production vào staging mỗi tuần, để đội QA test với dữ liệu thật. Đội đã thay số thẻ thanh toán bằng giá trị giả, nhưng giữ email và số điện thoại “vì cần để test đăng nhập”.</p>
+    <p><b>Sự cố.</b> Một tính năng mới, “nhắc khách đánh giá sản phẩm 3 ngày sau khi nhận hàng”, được deploy lên staging. Job đầu tiên chạy trên dữ liệu vừa khôi phục, thấy hàng nghìn đơn đã giao 3 ngày trước, và gửi email nhắc tới đúng những khách hàng đó. Liên kết trong email trỏ tới tên miền staging. Vài trăm khách bấm vào và thấy một trang có giá sai và sản phẩm thử nghiệm. Bộ phận chăm sóc khách hàng nhận câu hỏi suốt hai ngày.</p>
+    <p><b>Phân tích.</b> Che dữ liệu thanh toán là đúng nhưng không đủ. Bản sao vẫn chứa kênh liên lạc thật, và staging có một đường đi ra thế giới thật: dịch vụ email. Lỗi không nằm ở tính năng nhắc đánh giá. Tính năng nào gửi email cũng sẽ gây ra sự cố tương tự.</p>
+    <p><b>Cách sửa.</b></p>
+    <ul>
+      <li><b>Chặn ở tầng gửi, không chặn từng tính năng:</b> lớp gửi email của staging chỉ cho phép tên miền của công ty, mọi địa chỉ khác bị bỏ và ghi log. Một tính năng mới không cần nhớ quy tắc này.</li>
+      <li><b>Mọi email trong bản sao được thay</b> bằng địa chỉ dạng <code>user-12345@example.test</code>. Tên miền cấp cao <code>.test</code> được RFC 2606 dành riêng cho mục đích thử nghiệm, nên không bao giờ tới hộp thư thật. Số điện thoại được thay tương tự.</li>
+      <li><b>Cổng thanh toán:</b> ứng dụng kiểm tra tiền tố khóa lúc khởi động. Nếu <code>APP_ENV</code> khác <code>production</code> mà nhận khóa bắt đầu bằng <code>sk_live_</code>, nó từ chối chạy.</li>
+      <li><b>Dài hạn:</b> chuyển dần sang dữ liệu tổng hợp. Bản sao chỉ dùng khi cần tái hiện một vấn đề về dữ liệu cụ thể, sau khi qua bước biến đổi đã được duyệt.</li>
+    </ul>
+
+    <h3>Ví dụ 3 — Hệ thống xác thực: phát hành đăng nhập bằng passkey</h3>
+    <p><b>Bối cảnh.</b> Một dịch vụ xác thực dùng chung cho nhiều sản phẩm SaaS muốn thêm đăng nhập bằng passkey. Tính năng chạm vào luồng quan trọng nhất của hệ thống: nếu đăng nhập hỏng, mọi sản phẩm đều hỏng.</p>
+    <p><b>Thiết kế phát hành.</b></p>
+    <ul>
+      <li>Cờ release <code>auth.passkey</code>, mặc định tắt, có chủ và hạn xóa sau 8 tuần.</li>
+      <li>Cờ ops <code>auth.passkey-registration</code>, cho phép ngừng nhận đăng ký passkey mới mà không ảnh hưởng người đã đăng ký, phòng khi phát hiện lỗi lưu trữ khóa.</li>
+      <li>Thứ tự bật: nhân viên công ty, rồi một sản phẩm nội bộ, rồi 5% tenant có đăng ký beta, rồi tất cả.</li>
+    </ul>
+    <p><b>Sự cố nhỏ trong lúc phát hành.</b> Khi cờ bị tắt tạm thời để sửa một lỗi, một số người dùng vẫn thấy nút “Đăng nhập bằng passkey”, bấm vào thì nhận lỗi. Lý do: frontend tự tải danh sách cờ và giữ trong bộ nhớ 5 phút, còn backend đọc cờ từ database với cache 30 giây. Trong vài phút, hai phía có hai câu trả lời khác nhau cho cùng một câu hỏi.</p>
+    <p><b>Cách sửa.</b> Frontend không tự đánh giá cờ. Nó nhận ảnh chụp cờ từ backend, kèm theo phản hồi khởi tạo phiên. Endpoint xác thực passkey của backend cũng được viết để xử lý đúng khi cờ vừa bị tắt: trả lỗi rõ ràng kèm gợi ý đăng nhập bằng mật khẩu, thay vì lỗi 500. Nguyên tắc rút ra: một cờ có một nguồn sự thật, được đánh giá một lần, và mọi bên tiêu thụ đều chịu được việc cờ đổi giữa chừng.</p>
+    <p><b>Dọn cờ.</b> Ba tháng sau, buổi rà soát định kỳ đếm được 47 cờ, trong đó 19 cờ release đã bật cho mọi người từ lâu nhưng chưa xóa. Đội thêm một kiểm tra tự động: pull request làm số cờ release quá hạn tăng lên sẽ bị chặn. Mỗi sprint dành thời gian xóa các cờ cũ nhất.</p>
+
+    <h3>Ví dụ 4 — Floor Map kiosk: khi production là 40 thiết bị vật lý</h3>
+    <aside class="callout" data-kind="context">
+      <p>Với kiosk, “production” không phải một máy chủ có thể nhân bản, mà là 40 thiết bị gắn trên tường ở sáu tầng của một trung tâm thương mại, mỗi chiếc với màn cảm ứng, ánh sáng xung quanh và mạng Wi-Fi riêng. Không staging nào giống được những điều đó. Mô hình môi trường cần điều chỉnh.</p>
+    </aside>
+    <ul>
+      <li><b>Phòng lab:</b> hai kiosk cùng model phần cứng, cùng image hệ điều hành bất biến (Chương 1.11), đặt tại văn phòng. Đây là staging cho phần mềm: mọi phiên bản phải chạy ở đây 48 giờ.</li>
+      <li><b>Vòng triển khai trong production:</b> phiên bản mới lên một kiosk thật, chọn chiếc gần văn phòng quản lý và ít khách. Sau 24 giờ không có lỗi thì lên cả một tầng, rồi lên toàn bộ. Mỗi vòng là một môi trường con của production, và phân vùng A/B của Chương 1.11 cho phép mỗi kiosk tự quay lại phiên bản trước.</li>
+      <li><b>Nội dung được thăng cấp riêng với phần mềm:</b> dữ liệu bản đồ và danh sách cửa hàng thay đổi hằng tuần, còn phần mềm thay đổi hằng tháng. Ban quản lý trung tâm sửa nội dung, xem trước trên kiosk ở phòng lab, rồi mới phát hành. Phát hành nội dung không cần deploy phần mềm, và ngược lại.</li>
+    </ul>
+    <p><b>Bài học.</b> Khi không thể dựng một bản sao trung thực của production, một phần việc kiểm tra phải diễn ra <em>trong</em> production, với phạm vi ảnh hưởng nhỏ và đường quay lại sẵn có. Ý tưởng này sẽ xuất hiện lại với canary deployment cho hệ thống web ở Chương 6.15.</p>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Đánh giá thiết kế môi trường của EAP sau Ví dụ 1: <b>ba môi trường tách biệt về tài khoản và dữ liệu, cùng một artifact đi qua staging lên production, cấu hình sinh riêng, hàng rào môi trường khi khởi động, feature flag bằng bảng trong database, quyền production hạn chế</b>.</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Một nhầm lẫn cấu hình không còn lan sang production: tài khoản tách, key tách, hàng rào chặn database sai.</li>
+          <li>Kết quả kiểm tra trên staging có giá trị, vì production chạy đúng digest đó.</li>
+          <li>Không còn dữ liệu khách hàng ngoài production. Rủi ro pháp lý và bảo mật giảm hẳn.</li>
+          <li>Phát hành tính năng tách khỏi deploy: tắt một tính năng lỗi trong vài giây thay vì rollback cả bản.</li>
+          <li>Dựng môi trường mới (khu vực thứ hai, môi trường cho khách nghiệm thu) là một quy trình lặp lại được.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Chi phí: một máy chủ staging, các project riêng ở nhà cung cấp, công duy trì bộ sinh dữ liệu tổng hợp.</li>
+          <li>Dữ liệu tổng hợp không bao giờ đủ “bẩn” như dữ liệu thật; một số lỗi vẫn chỉ lộ ra trên production.</li>
+          <li>Feature flag thêm nhánh code, cần kỷ luật để dọn.</li>
+          <li>Quyền production hạn chế làm một số việc điều tra chậm hơn, cần quy trình xin quyền rõ ràng.</li>
+          <li>Promotion vẫn làm bằng tay theo danh sách kiểm tra, dễ bỏ bước khi vội.</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>Staging chỉ có một máy, không đo được hành vi với nhiều instance. Không có kiểm tra tự động sau deploy. Chưa có phát hành dần theo tỉ lệ.</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Thấp tới trung bình: vài ngày công cho script tạo môi trường, hàng rào, bảng cờ, bộ sinh dữ liệu; thêm chi phí hạ tầng staging hằng tháng.</td></tr>
+        <tr><td>Độ phức tạp</td><td>Thấp về kỹ thuật. Phần khó là kỷ luật: không chép cấu hình, không lấy dữ liệu thật, xóa cờ đúng hạn.</td></tr>
+        <tr><td>Khả năng mở rộng quy mô</td><td>Mô hình giữ nguyên khi thêm môi trường hoặc khu vực; chỉ cần thêm một bộ cấu hình và một nhãn môi trường.</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Tốt, với điều kiện staging được coi là hệ thống thật: có người phụ trách, có giám sát, hỏng thì sửa ngay.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 Bao nhiêu môi trường</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Dev + production</th><th>Dev + staging + production</th><th>Thêm môi trường xem trước cho mỗi pull request</th></tr></thead>
+      <tbody>
+        <tr><td>Bắt lỗi deploy, migration, cấu hình trước production</td><td>Không</td><td>Có</td><td>Có, và sớm hơn, theo từng thay đổi</td></tr>
+        <tr><td>Chi phí hạ tầng</td><td>Thấp nhất</td><td>Thêm một bản hệ thống</td><td>Theo số pull request đang mở</td></tr>
+        <tr><td>Công giữ đồng bộ</td><td>Thấp</td><td>Trung bình</td><td>Cao: phải tự động hoàn toàn, kể cả seed</td></tr>
+        <tr><td>Phù hợp khi</td><td>Prototype, công cụ nội bộ ít người dùng, rollback rẻ</td><td>Hầu hết sản phẩm có khách hàng trả tiền</td><td>Đội đông, nhiều thay đổi giao diện song song, hạ tầng đã tự động hóa</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.2 Staging giống production đến mức nào</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Thu nhỏ (ít máy, ít RAM)</th><th>Bằng production</th><th>Thu nhỏ thường ngày, dựng bản bằng production khi cần đo</th></tr></thead>
+      <tbody>
+        <tr><td>Đo hiệu năng, test tải</td><td>Kết quả khó suy ra production</td><td>Tin cậy</td><td>Tin cậy trong lần đo</td></tr>
+        <tr><td>Chi phí</td><td>Thấp</td><td>Gấp đôi hạ tầng</td><td>Thấp, cộng chi phí theo lần đo</td></tr>
+        <tr><td>Điều kiện</td><td>Không</td><td>Không</td><td>Hạ tầng phải dựng được bằng code (Chương 6.16)</td></tr>
+        <tr><td>Phù hợp khi</td><td>Hiệu năng chưa phải rủi ro chính</td><td>Hệ thống nhỏ (như EAP: một máy), hoặc hiệu năng là yêu cầu hợp đồng</td><td>Hệ thống lớn, đội đã có hạ tầng dưới dạng code</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.3 Dữ liệu cho staging</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Seed + dữ liệu tổng hợp</th><th>Bản sao đã biến đổi</th><th>Bản sao nguyên</th></tr></thead>
+      <tbody>
+        <tr><td>Độ giống thực tế</td><td>Đúng phân bố, thiếu trường hợp lạ</td><td>Cao</td><td>Tuyệt đối</td></tr>
+        <tr><td>Rủi ro pháp lý và bảo mật</td><td>Gần như không</td><td>Phụ thuộc chất lượng biến đổi; văn bản tự do rất khó</td><td>Cao</td></tr>
+        <tr><td>Chi phí duy trì</td><td>Phải cập nhật bộ sinh theo schema</td><td>Phải cập nhật quy tắc biến đổi theo schema; một cột mới quên biến đổi là lộ</td><td>Thấp</td></tr>
+        <tr><td>Phù hợp khi</td><td>Mặc định</td><td>Dữ liệu có cấu trúc, ít văn bản tự do, có người duyệt</td><td>Gần như không bao giờ; chỉ khi môi trường đó được bảo vệ như production</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="opinion">
+      <p>Với các hệ thống mà dữ liệu chính là nội dung khách hàng, như EAP với tài liệu và hội thoại, tôi cho rằng chỉ có cột đầu tiên là lựa chọn bền vững. Bản sao đã biến đổi có một điểm yếu ít được nhắc tới: quy tắc biến đổi phải được cập nhật mỗi khi schema đổi. Ngày có người thêm cột <code>notes</code> mà quên thêm quy tắc, dữ liệu thật lặng lẽ chảy sang staging. Bộ sinh dữ liệu tổng hợp hỏng thì lộ ra ngay, vì staging thiếu dữ liệu. Quy tắc biến đổi hỏng thì không ai thấy.</p>
+    </aside>
+
+    <h3>7.4 Quyền truy cập production</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Quyền thường trực cho cả đội</th><th>Quyền đọc thường trực, quyền ghi cấp tạm thời</th><th>Chỉ qua pipeline, cộng truy cập khẩn cấp</th></tr></thead>
+      <tbody>
+        <tr><td>Tốc độ xử lý sự cố</td><td>Nhanh nhất</td><td>Nhanh với việc đọc; vài phút để có quyền ghi</td><td>Chậm nếu công cụ điều tra kém</td></tr>
+        <tr><td>Rủi ro nhầm lẫn và bị chiếm tài khoản</td><td>Cao</td><td>Trung bình</td><td>Thấp</td></tr>
+        <tr><td>Đáp ứng yêu cầu khách hàng doanh nghiệp</td><td>Khó</td><td>Thường đủ</td><td>Tốt</td></tr>
+        <tr><td>Phù hợp khi</td><td>Giai đoạn rất sớm, chưa có dữ liệu khách hàng</td><td>Đội nhỏ có khách hàng thật, như EAP</td><td>Quy định chặt (tài chính, y tế), đội có công cụ quan sát tốt</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: Tạo cấu hình môi trường mới bằng cách chép từ môi trường cũ</h3>
+    <p><b>Biểu hiện:</b> “Chép <code>api.env</code> của production sang rồi sửa vài dòng.” <b>Vì sao sai:</b> mọi giá trị không được sửa đều trở thành đường nối giữa hai môi trường. <b>Hậu quả:</b> staging dùng key, tài khoản, hạn mức của production (phần mở đầu). <b>Cách tránh:</b> tạo từ <code>.env.example</code>, sinh mới mọi secret bằng script; hàng rào môi trường khi khởi động.</p>
+
+    <h3>Sai lầm 2: Rẽ nhánh logic theo tên môi trường</h3>
+    <p><b>Biểu hiện:</b> <code>if (APP_ENV === "staging")</code> trong code nghiệp vụ; <code>NODE_ENV=staging</code>; file <code>config/staging.json</code> chứa cả hành vi lẫn địa chỉ. <b>Vì sao sai:</b> staging chạy một nhánh code khác production. <b>Hậu quả:</b> nhánh của production chưa từng chạy trước khi tới người dùng. <b>Cách tránh:</b> mỗi hành vi có một biến cấu hình hoặc một cờ riêng; <code>APP_ENV</code> chỉ để gắn nhãn; <code>NODE_ENV=production</code> ở mọi môi trường đã deploy.</p>
+
+    <h3>Sai lầm 3: Làm thay đổi artifact sau khi đã qua staging</h3>
+    <p><b>Biểu hiện:</b> pipeline build lại cho production; sửa tay một file trên máy production rồi “sẽ commit sau”. <b>Vì sao sai:</b> thứ chạy trên production không phải thứ đã được kiểm tra. <b>Hậu quả:</b> lỗi chỉ có ở production; lần deploy sau xóa mất bản sửa tay, hoặc để lại máy khác biệt như máy thứ tám của Knight Capital. <b>Cách tránh:</b> promotion bằng digest; sửa gấp đi qua làn nhanh của cùng quy trình.</p>
+
+    <h3>Sai lầm 4: Dùng chung tài khoản và secret giữa các môi trường</h3>
+    <p><b>Biểu hiện:</b> một tài khoản nhà cung cấp LLM, một tài khoản cloud, một bucket lưu trữ, phân biệt bằng tên thư mục. <b>Vì sao sai:</b> giới hạn tốc độ, hạn mức, hóa đơn và quyền truy cập đều dùng chung. <b>Hậu quả:</b> tải của staging làm hỏng production; một key staging bị lộ mở cửa vào production. <b>Cách tránh:</b> tài khoản, project hoặc workspace riêng cho từng môi trường, kèm hạn mức chi tiêu riêng.</p>
+
+    <h3>Sai lầm 5: Đưa dữ liệu production xuống staging</h3>
+    <p><b>Biểu hiện:</b> khôi phục bản sao lưu production vào staging; băm email rồi coi là đã ẩn danh hóa. <b>Vì sao sai:</b> dữ liệu bí danh hóa vẫn là dữ liệu cá nhân; staging được bảo vệ kém hơn. <b>Hậu quả:</b> vi phạm hợp đồng và quy định về dữ liệu cá nhân; staging trở thành điểm rò rỉ dễ nhất. <b>Cách tránh:</b> mặc định dữ liệu tổng hợp; bản sao lưu production chỉ vài người đọc được; mọi ngoại lệ cần quy tắc biến đổi đã được duyệt.</p>
+
+    <h3>Sai lầm 6: Không chặn kênh đi ra thế giới thật</h3>
+    <p><b>Biểu hiện:</b> staging có cấu hình SMTP thật, webhook thật, khóa thanh toán live. <b>Vì sao sai:</b> môi trường thử nghiệm có thể tác động lên người thật. <b>Hậu quả:</b> email gửi nhầm khách hàng (Ví dụ 2), giao dịch thật, đối tác nhận dữ liệu rác. <b>Cách tránh:</b> chặn ở tầng gửi bằng danh sách cho phép; sandbox của nhà cung cấp; kiểm tra tiền tố khóa khi khởi động.</p>
+
+    <h3>Sai lầm 7: Cờ tính năng không bao giờ được xóa</h3>
+    <p><b>Biểu hiện:</b> hàng chục cờ release đã bật cho mọi người từ lâu; dùng lại tên cờ cũ cho ý nghĩa mới. <b>Vì sao sai:</b> mỗi cờ còn lại là một nhánh code chết và một tổ hợp chưa ai test. <b>Hậu quả:</b> code khó đọc, test bỏ sót tổ hợp; trường hợp xấu nhất, code chết sống lại (Knight Capital). <b>Cách tránh:</b> mỗi cờ có chủ và hạn xóa; kiểm tra tự động cờ quá hạn; xóa cờ cùng lúc xóa nhánh code cũ.</p>
+
+    <h3>Sai lầm 8: Để staging xuống cấp</h3>
+    <p><b>Biểu hiện:</b> staging hỏng nhiều ngày không ai sửa; phiên bản PostgreSQL trên staging cũ hơn production; mọi người bắt đầu bỏ qua staging “vì nó lúc nào cũng lỗi”. <b>Vì sao sai:</b> staging chỉ có giá trị khi nó giống production và đáng tin. <b>Hậu quả:</b> chi phí của staging vẫn phải trả, nhưng lợi ích thì mất; lỗi lại bị phát hiện trên production. <b>Cách tránh:</b> staging có người phụ trách và có giám sát; staging hỏng thì chặn deploy và được sửa ngay; nâng phiên bản dịch vụ phụ thuộc trên staging trước production.</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Staging trả lời được câu hỏi gì mà máy dev và CI không trả lời được? Nêu ba loại vấn đề mà staging gần như không thể phát hiện, và với mỗi loại, production cần cơ chế gì để tự bảo vệ.</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Xếp mỗi mục sau vào cấu hình, feature flag hay quy tắc nghiệp vụ, và giải thích: (a) <code>DATABASE_URL</code>; (b) bật cách trình bày trích dẫn mới cho 3 tenant thử nghiệm; (c) gói Free được hỏi 100 câu mỗi tháng; (d) tắt OCR khi hàng đợi xử lý tài liệu quá dài; (e) <code>LLM_MODEL</code>.</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt ẩn danh hóa và bí danh hóa. Mỗi biến đổi sau thuộc loại nào, và có an toàn để đưa lên staging không: (a) thay email bằng mã băm SHA-256 của email; (b) thay họ tên bằng tên ngẫu nhiên, giữ nguyên phòng ban, chức danh và ngày vào làm; (c) dữ liệu sinh hoàn toàn từ thống kê tổng hợp (số tài liệu mỗi tenant, phân bố độ dài).</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Giải thích nguyên lý “thứ đã được kiểm tra phải chính là thứ được phát hành”. Vì sao đưa lên production bằng digest chắc chắn hơn bằng tag? Vì sao staging phải đặt <code>NODE_ENV=production</code>?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao ranh giới giữa các môi trường nên được thực thi bởi hệ thống thay vì dựa vào sự cẩn thận? Nêu ba cơ chế trong chương này, và với mỗi cơ chế, nhầm lẫn của con người mà nó chặn.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Một migration thêm cột có giá trị mặc định và một index cho bảng <code>messages</code>. Trên staging, migration chạy 3 giây. Trên production, nó chạy 14 phút, và suốt thời gian đó mọi request chat bị treo rồi lỗi. Phân tích khác biệt giữa hai môi trường đã giấu lỗi này, và đề xuất thay đổi về môi trường cũng như quy trình.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Một tenant báo bản tóm tắt tài liệu của họ sai nghiêm trọng. Developer phụ trách xin “quyền đọc database production một tuần, và chép tài liệu đó về máy để debug”. Bạn là kiến trúc sư của EAP. Bạn trả lời thế nào?</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Để tiết kiệm chi phí, một thành viên đề xuất: “Bỏ staging. Ta đã có feature flag, cứ deploy thẳng lên production với cờ tắt, rồi bật dần. Như vậy còn test được trên dữ liệu thật.” Đánh giá đề xuất này.</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p>Staging trả lời câu hỏi: <b>artifact này, với cấu hình kiểu production, trên hạ tầng kiểu production, có deploy được, migrate được và chạy được không?</b> Máy dev chạy mã nguồn chứ không chạy artifact. CI dùng database trống và không có proxy, TLS hay quy trình deploy thật.</p>
+        <p>Ba loại vấn đề staging gần như không phát hiện được:</p>
+        <ul>
+          <li><b>Lưu lượng và hành vi của người dùng thật.</b> Tải đồng thời, chuỗi thao tác không ai nghĩ tới. Production cần giám sát, giới hạn tốc độ, và feature flag để tắt nhanh tính năng gây tải.</li>
+          <li><b>Khối lượng và độ “bẩn” của dữ liệu thật.</b> Migration chậm, tài liệu lạ. Production cần migration theo kiểu tương thích ngược (Chương 2.13), và khả năng tắt hoặc rollback.</li>
+          <li><b>Tích hợp thật với bên ngoài, và thời gian chạy dài.</b> Đối tác trả dữ liệu lạ, rò rỉ bộ nhớ sau nhiều ngày. Production cần quan sát được, và phát hành dần cho một nhóm nhỏ trước.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <ul>
+          <li><b>(a) Cấu hình.</b> Mô tả môi trường, khác nhau giữa các môi trường, là secret.</li>
+          <li><b>(b) Feature flag loại release.</b> Trạng thái phát hành, đổi lúc chạy, sẽ bị xóa khi phát hành xong.</li>
+          <li><b>(c) Quy tắc nghiệp vụ.</b> Giống nhau ở mọi môi trường, là một phần của mô hình gói dịch vụ. Nó thuộc về code hoặc dữ liệu nghiệp vụ có quản lý (Chương 1.3), không nên là cờ.</li>
+          <li><b>(d) Feature flag loại ops (kill switch).</b> Có thể sống lâu dài. Đặt tên sao cho giá trị mặc định là trạng thái an toàn.</li>
+          <li><b>(e) Cấu hình</b>, nhưng là loại phải giữ <em>giống nhau</em> giữa staging và production (parity). Đổi model nên đi qua promotion như một thay đổi code, vì nó đổi hành vi của hệ thống. Nếu muốn thử model mới trên một vài tenant trước, thì đó là lúc dùng thêm một cờ.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <p><b>Ẩn danh hóa</b> làm dữ liệu không thể quy về người cụ thể, kể cả khi kết hợp với thông tin khác. Nó không đảo ngược được, và kết quả không còn là dữ liệu cá nhân. <b>Bí danh hóa</b> thay định danh trực tiếp, nhưng vẫn quy về người được khi có thêm thông tin. Kết quả vẫn là dữ liệu cá nhân (GDPR Recital 26).</p>
+        <ul>
+          <li><b>(a) Bí danh hóa.</b> Ai có danh sách email đều băm lại và so khớp được. Không an toàn.</li>
+          <li><b>(b) Bí danh hóa ở mức yếu.</b> Phòng ban, chức danh và ngày vào làm kết hợp lại thường chỉ ra đúng một người trong một công ty, như các nghiên cứu của Sweeney và Narayanan–Shmatikov cho thấy. Không an toàn.</li>
+          <li><b>(c) Không phải dữ liệu cá nhân,</b> vì không có bản ghi nào được lấy ra. An toàn, với điều kiện các thống kê đủ tổng quát: một “thống kê” về một tenant chỉ có 2 người dùng có thể lộ thông tin về chính họ.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p>Kiểm tra trên staging chỉ có giá trị nếu production chạy đúng thứ đã được kiểm tra. Mọi thay đổi artifact sau staging, như build lại hay sửa tay, làm mất giá trị đó. Nó cũng mở thêm giả thuyết “bản build khác” mỗi khi điều tra lỗi chỉ có trên production.</p>
+        <p><b>Digest</b> là mã băm nội dung, không thể trỏ tới nội dung khác. <b>Tag</b> có thể bị gán lại, do nhầm lẫn hay do một job build chạy lại. So digest trên production với digest đã qua staging là bằng chứng chắc chắn.</p>
+        <p><code>NODE_ENV</code> không phải tên môi trường, mà là công tắc chế độ mà nhiều thư viện đọc, như Express với cache template và mức chi tiết của lỗi. Staging đặt giá trị khác <code>production</code> thì đang chạy một chế độ mà production không bao giờ chạy. Tài liệu Node.js gọi đây là antipattern. Tên môi trường đi vào <code>APP_ENV</code>.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p>Con người nhất định sẽ nhầm: chép sai một dòng, gõ lệnh vào sai cửa sổ terminal. Hệ thống dựa vào sự cẩn thận sẽ hỏng ở lần nhầm đầu tiên. Hệ thống có ranh giới thì biến nhầm lẫn thành một lỗi vô hại, được báo ngay.</p>
+        <ul>
+          <li><b>Tài khoản hoặc project riêng ở nhà cung cấp, với hạn mức riêng.</b> Chặn việc staging dùng nhầm key: key staging không chạm được tài nguyên production. Nếu dùng nhầm theo chiều ngược lại, hạn mức của staging sẽ chặn chi phí.</li>
+          <li><b>Hàng rào môi trường khi khởi động</b> (<code>eap.environment</code> so với <code>APP_ENV</code>). Chặn việc <code>DATABASE_URL</code> trỏ nhầm môi trường, và chặn script seed hay migration chạy nhầm database.</li>
+          <li><b>Danh sách cho phép ở tầng gửi email, và kiểm tra tiền tố khóa thanh toán.</b> Chặn việc staging tác động lên khách hàng thật, kể cả khi dữ liệu hay cấu hình bị nhầm.</li>
+        </ul>
+        <p>Có thể kể thêm: sinh secret mới bằng script, chặn việc chép cấu hình; dấu nhắc terminal màu đỏ trên production, giảm nhầm cửa sổ.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <p><b>Khác biệt đã giấu lỗi:</b> khối lượng dữ liệu. Staging có vài nghìn tin nhắn, production có hàng chục triệu. Thêm cột có giá trị mặc định, tùy phiên bản PostgreSQL và loại giá trị mặc định, có thể phải viết lại cả bảng. Tạo index thông thường khóa ghi trên bảng suốt thời gian tạo. Với vài nghìn dòng, việc đó mất vài giây. Với hàng chục triệu dòng, nó mất nhiều phút, trong khi mọi request chat cần ghi vào bảng <code>messages</code> đều phải chờ.</p>
+        <p><b>Thay đổi về môi trường:</b> staging có dữ liệu tổng hợp với quy mô bằng production cho các bảng lớn. Không cần đúng nội dung, chỉ cần đúng số dòng và kích thước. Ghi lại thời gian chạy migration trên staging, và coi một migration chạy quá ngưỡng là tín hiệu cần xem lại.</p>
+        <p><b>Thay đổi về quy trình:</b> review migration theo danh sách các thao tác khóa bảng. Tạo index bằng <code>CREATE INDEX CONCURRENTLY</code>. Tách migration lớn thành các bước tương thích ngược. Đặt <code>lock_timeout</code> để migration thất bại nhanh thay vì treo hệ thống. Chi tiết ở Chương 2.13.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p><b>Từ chối cả hai yêu cầu như được nêu, và đề xuất cách đạt cùng mục tiêu.</b></p>
+        <ul>
+          <li><b>Chép tài liệu về máy:</b> không. Đó là đưa dữ liệu khách hàng ra khỏi production, lên một máy tính xách tay. Nó có thể vi phạm hợp đồng, và không có nhật ký nào ghi lại sau đó tài liệu đi đâu.</li>
+          <li><b>Quyền đọc cả database một tuần:</b> quá rộng (mọi tenant) và quá lâu. Việc điều tra chỉ cần một tài liệu của một tenant.</li>
+        </ul>
+        <p><b>Cách làm:</b></p>
+        <ol>
+          <li>Xác nhận với tenant rằng họ đồng ý cho nhân viên xem tài liệu đó để điều tra. Ghi lại sự đồng ý.</li>
+          <li>Developer xem tài liệu và bản tóm tắt qua công cụ quản trị trong production, quyền giới hạn vào tài liệu đó, trong vài giờ, mọi lần xem được ghi lại.</li>
+          <li>Tái hiện lỗi bằng cách chạy lại quy trình tóm tắt trên tài liệu đó, ngay trong production, qua một công cụ nội bộ.</li>
+          <li>Từ kết quả điều tra, mô tả <em>đặc điểm</em> gây lỗi, ví dụ bảng biểu nhiều cột hay văn bản hai ngôn ngữ. Tạo một tài liệu tổng hợp có cùng đặc điểm, đưa vào bộ dữ liệu staging và bộ câu hỏi đánh giá.</li>
+        </ol>
+        <p>Cách này chậm hơn yêu cầu ban đầu vài giờ, nhưng để lại một test lặp lại được mà không mang dữ liệu khách hàng ra ngoài.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p><b>Phần đúng:</b> feature flag thật sự giảm rủi ro phát hành tính năng, và một số kiểm tra chỉ làm được trên production (Ví dụ 4). Chi phí staging là thật.</p>
+        <p><b>Phần sai:</b> feature flag chỉ bảo vệ <em>phần code nằm sau cờ</em>. Nó không bảo vệ những thứ chạy bất kể cờ:</p>
+        <ul>
+          <li><b>Migration database:</b> chạy khi deploy, không nằm sau cờ nào. Một migration hỏng (Câu 6) đánh trúng production ngay.</li>
+          <li><b>Cấu hình và hạ tầng:</b> biến môi trường mới thiếu, image không khởi động, Nginx cấu hình sai. Cờ không giúp được, vì ứng dụng không chạy.</li>
+          <li><b>Thay đổi dependency, phiên bản Node.js, base image:</b> ảnh hưởng toàn bộ process.</li>
+          <li><b>Code nằm ngoài cờ</b> bị sửa khi làm tính năng, ví dụ hàm dùng chung được tách ra.</li>
+        </ul>
+        <p>“Test trên dữ liệu thật” chỉ hợp lý khi cờ đã bật cho một nhóm nhỏ, tức là sau khi deploy đã an toàn.</p>
+        <p><b>Kết luận:</b> giữ staging cho câu hỏi “deploy, migrate, khởi động có an toàn không”, và dùng cờ cho câu hỏi “tính năng có đúng với người dùng thật không”. Hai thứ bổ sung cho nhau. Nếu chi phí là vấn đề, hãy thu nhỏ staging (mục 7.2) thay vì bỏ nó.</p>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>EAP sắp có tính năng <b>tóm tắt tài liệu tự động</b>. Sau khi trích văn bản, hệ thống gọi LLM để tạo bản tóm tắt khoảng 300 từ, lưu vào cột mới <code>documents.summary</code>, và hiển thị trên trang tài liệu. Hiện có khoảng 120.000 tài liệu của 20 tenant dùng thử. Chi phí ước tính cho mỗi bản tóm tắt là khoảng 0,01 USD (số minh họa).</p>
+      <p>Các môi trường và quy định đã có từ Ví dụ 1: máy dev, CI, staging với dữ liệu tổng hợp và project LLM có hạn mức 200 USD mỗi tháng, production. Bảng <code>feature_flags</code> đã có (mục 3.5).</p>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Đưa tính năng từ máy dev tới 20 tenant dùng thử một cách an toàn.</li>
+        <li>Tạo tóm tắt cho tài liệu đã có, nếu được quyết định làm.</li>
+        <li>Chuẩn bị cho tình huống tenant báo bản tóm tắt sai.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>Hợp đồng với tenant cấm dùng tài liệu của họ ngoài production.</li>
+        <li>Phải tắt được việc tạo tóm tắt trong vòng 1 phút nếu chi phí tăng bất thường.</li>
+        <li>Một tenant ngành pháp lý yêu cầu tính năng <em>không bao giờ</em> chạy trên tài liệu của họ.</li>
+        <li>Đội 6 người, chưa có pipeline tự động cho production; promotion làm theo danh sách kiểm tra.</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li>Với mỗi môi trường, nêu câu hỏi cần trả lời về tính năng này, và dữ liệu dùng để trả lời.</li>
+        <li>Liệt kê các biến cấu hình và cờ mới. Với mỗi mục: loại gì, giá trị theo môi trường, mặc định.</li>
+        <li>Thiết kế dữ liệu test cho staging, gồm cả cách đánh giá chất lượng tóm tắt mà không dùng tài liệu của khách hàng.</li>
+        <li>Viết danh sách các bước promotion từ merge tới bật cho mọi tenant, gồm migration và việc tạo tóm tắt cho tài liệu cũ.</li>
+        <li>Giải thích vì sao yêu cầu của tenant pháp lý không nên làm bằng feature flag, và nên làm bằng gì.</li>
+        <li>Mô tả quy trình khi tenant báo bản tóm tắt sai, tuân thủ ràng buộc về dữ liệu.</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2–L3):</b> có cờ release mặc định tắt; cùng image qua staging lên production; migration thêm cột cho phép null chạy trên staging trước; staging dùng tài liệu tổng hợp hoặc công khai; không chép tài liệu khách hàng.</li>
+        <li><b>Tốt (L3):</b> tách cờ release (theo tenant) với cờ ops dừng khẩn cấp; tính được thời gian tắt từ TTL của cache cờ và các job đang chạy; việc tạo tóm tắt cho tài liệu cũ có giới hạn đồng thời, hạn mức chi phí, chạy theo lô và dừng được; có bộ đánh giá chất lượng với tóm tắt tham chiếu.</li>
+        <li><b>Xuất sắc (L4):</b> nhận ra việc tạo tóm tắt cho tài liệu cũ là một quyết định chi phí (khoảng 1.200 USD) cần chủ sản phẩm duyệt, có thể chỉ làm theo yêu cầu; phân biệt cờ với cài đặt của tenant (quyền theo hợp đồng); xử lý tài liệu đang xử lý dở khi cờ bị tắt; quy trình điều tra có sự đồng ý của tenant, quyền tạm thời và ghi nhật ký.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>Câu hỏi “tóm tắt có tốt không” cần cùng model với production, nhưng không cần tài liệu thật. Tài liệu công khai đủ đa dạng (văn bản pháp luật, báo cáo công khai, tài liệu kỹ thuật) có thể đóng vai đó.</li>
+        <li>120.000 × 0,01 USD là bao nhiêu? Ai nên quyết định chi số tiền đó?</li>
+        <li>Cờ của mục 3.5 có cache 30 giây. Job đã nhận việc trước khi cờ tắt thì sao?</li>
+        <li>Một yêu cầu trong hợp đồng sẽ sống bao lâu? Cờ release sống bao lâu?</li>
+        <li>Đọc lại Câu 7 của phần Knowledge Check.</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>1. Câu hỏi theo môi trường.</b></p>
+      <table>
+        <thead><tr><th style="width:14%">Môi trường</th><th>Câu hỏi</th><th style="width:34%">Dữ liệu</th></tr></thead>
+        <tbody>
+          <tr><td>Máy dev</td><td>Luồng hoạt động đúng chưa: trích văn bản, gọi LLM, lưu, hiển thị, xử lý khi LLM lỗi?</td><td>Seed; LLM giả lập trả lời cố định; thỉnh thoảng gọi thật bằng project dev</td></tr>
+          <tr><td>CI</td><td>Có phá vỡ upload và chat hiện có không? Migration có chạy trên database trống không?</td><td>Seed; LLM giả lập</td></tr>
+          <tr><td>Staging</td><td>Migration chạy bao lâu trên bảng <code>documents</code> có quy mô thật? Chất lượng tóm tắt với cùng model có đạt không? Chi phí mỗi tài liệu thực tế là bao nhiêu? Cờ tắt có dừng được việc tạo tóm tắt không?</td><td>Bảng <code>documents</code> tổng hợp khoảng 120.000 dòng; 50 tài liệu công khai đa dạng (tiếng Việt, Nhật, Anh, có bảng, có scan) kèm tóm tắt tham chiếu do đội viết</td></tr>
+          <tr><td>Production</td><td>Người dùng có thấy bản tóm tắt hữu ích không? Chi phí thật có như dự kiến không?</td><td>Tài liệu thật, theo từng nhóm tenant được bật cờ</td></tr>
+        </tbody>
+      </table>
+      <p><b>2. Cấu hình và cờ.</b></p>
+      <table>
+        <thead><tr><th style="width:30%">Mục</th><th style="width:14%">Loại</th><th>Giá trị</th></tr></thead>
+        <tbody>
+          <tr><td><code>documents.auto-summary</code></td><td>Cờ release, theo tenant</td><td>Mặc định tắt ở mọi môi trường; bật dần theo tenant ở production; owner và <code>remove_by</code> sau 6 tuần</td></tr>
+          <tr><td><code>documents.summary-generation</code></td><td>Cờ ops (dừng khẩn cấp)</td><td>Mặc định bật; tắt thì mọi việc tạo tóm tắt dừng, kể cả việc cho tài liệu cũ. “Bật” là hành vi bình thường</td></tr>
+          <tr><td><code>SUMMARY_MAX_INPUT_TOKENS</code></td><td>Cấu hình</td><td>Giống nhau ở staging và production; giới hạn chi phí cho mỗi tài liệu rất dài</td></tr>
+          <tr><td><code>SUMMARY_CONCURRENCY</code></td><td>Cấu hình</td><td>2 trên staging và production, theo ngân sách tài nguyên của Chương 1.9</td></tr>
+          <tr><td>Tenant từ chối tính năng</td><td>Cài đặt của tenant</td><td>Cột <code>tenants.ai_summary_allowed</code>, mặc định cho phép; tenant pháp lý đặt <code>false</code> (câu 5)</td></tr>
+        </tbody>
+      </table>
+      <p>Thời gian tắt: cờ có cache 30 giây, nên sau tối đa 30 giây không job mới nào bắt đầu. Job đang gọi LLM có thể chạy nốt, tối đa vài chục giây theo timeout của lời gọi LLM. Tổng thời gian nằm trong 1 phút. Worker kiểm tra cờ ngay trước mỗi lời gọi LLM, không chỉ khi nhận việc.</p>
+      <p><b>3. Dữ liệu staging.</b> Bảng <code>documents</code> tổng hợp đủ 120.000 dòng để đo thời gian migration. Bộ đánh giá gồm 50 tài liệu công khai, mỗi tài liệu có một bản tóm tắt tham chiếu và danh sách các ý bắt buộc phải có. Mỗi lần đổi prompt hoặc model, chạy lại bộ này và so sánh.</p>
+      <p>Chi phí trên staging: 50 tài liệu × 0,01 USD cho mỗi lần chạy, không đáng kể so với hạn mức 200 USD. Hạn mức vẫn bảo vệ trường hợp script chạy vòng lặp sai.</p>
+      <p><b>4. Các bước promotion.</b></p>
+      <ol>
+        <li>Merge, rồi build image với tag theo commit. Deploy staging, chạy migration <code>ALTER TABLE documents ADD COLUMN summary text</code>. Cột cho phép null, không có giá trị mặc định, nên không viết lại bảng. Ghi lại thời gian chạy.</li>
+        <li>Trên staging: bật cờ release cho một tenant seed, upload tài liệu, kiểm tra bản tóm tắt. Chạy bộ đánh giá. Thử tắt cờ ops khi đang tạo tóm tắt hàng loạt, và đo thời gian dừng.</li>
+        <li>Duyệt, rồi deploy cùng digest lên production. Chạy migration. Cờ release vẫn tắt, nên người dùng không thấy gì.</li>
+        <li>Bật cho tenant nội bộ của đội trong 2 ngày. Theo dõi chi phí mỗi tài liệu và tỉ lệ lỗi.</li>
+        <li>Bật cho 3 tenant đã đồng ý thử. Thu phản hồi trong 1 tuần.</li>
+        <li>Bật mặc định cho mọi tenant, trừ tenant có <code>ai_summary_allowed = false</code>.</li>
+        <li><b>Tài liệu cũ:</b> 120.000 × 0,01 USD ≈ 1.200 USD. Đây là quyết định của chủ sản phẩm, không phải quyết định kỹ thuật. Phương án rẻ hơn: chỉ tạo tóm tắt khi có người mở tài liệu cũ. Nếu quyết định chạy hàng loạt: job theo lô 500, giới hạn đồng thời 2, hạn mức chi phí mỗi ngày, ghi tiến độ để chạy tiếp được, chạy ngoài giờ làm việc, dừng ngay khi cờ ops tắt.</li>
+        <li>Sau 6 tuần: xóa cờ release và nhánh code “không có tóm tắt”.</li>
+      </ol>
+      <p><b>5. Tenant pháp lý.</b> Yêu cầu này đến từ hợp đồng và sống bằng thời hạn hợp đồng. Cờ release sẽ bị xóa sau 6 tuần, và khi xóa cờ, ngoại lệ của tenant cũng biến mất. Đó chính là lỗi tệ nhất có thể xảy ra ở đây. Yêu cầu này là một cài đặt của tenant, nằm trong mô hình dữ liệu, được kiểm tra ở mọi đường tạo tóm tắt, kể cả job cho tài liệu cũ. Nó cần test riêng và có ghi nhật ký khi bị thay đổi.</p>
+      <p><b>6. Khi tenant báo bản tóm tắt sai.</b> Theo Câu 7:</p>
+      <ol>
+        <li>Xin sự đồng ý của tenant cho việc xem tài liệu cụ thể.</li>
+        <li>Cấp quyền tạm thời, giới hạn vào tài liệu đó, qua công cụ quản trị có ghi nhật ký.</li>
+        <li>Tái hiện ngay trong production.</li>
+        <li>Rút ra đặc điểm gây lỗi.</li>
+        <li>Tạo tài liệu công khai hoặc tổng hợp có cùng đặc điểm, thêm vào bộ đánh giá của staging.</li>
+        <li>Sửa prompt, rồi đi qua promotion như mọi thay đổi khác.</li>
+      </ol>
+      <p>Nếu cần, cho phép tenant tự bấm “tạo lại tóm tắt” sau khi đã sửa.</p>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li>Mỗi <b>môi trường triển khai</b> tồn tại để trả lời một câu hỏi: máy dev (code có làm đúng ý không), CI (có phá vỡ gì không), staging (artifact có deploy, migrate, chạy được không), production (người dùng có nhận được giá trị không). Staging giảm rủi ro, không loại bỏ rủi ro; production cần lưới an toàn của riêng nó.</li>
+      <li><b>Tương đồng giữa các môi trường</b> không có nghĩa là sao chép. Giống ở những gì quyết định hành vi: artifact, phiên bản dịch vụ phụ thuộc, proxy, TLS, model LLM. Khác có chủ đích ở những gì quyết định hậu quả: dữ liệu thật, người thật, tiền thật. Mọi khác biệt được ghi ra kèm lý do.</li>
+      <li>Release = artifact + cấu hình. Code không rẽ nhánh theo tên môi trường; <code>APP_ENV</code> chỉ để gắn nhãn; <code>NODE_ENV=production</code> ở mọi môi trường đã deploy. Secret sinh riêng cho từng môi trường, tài khoản tách ở phía nhà cung cấp, hàng rào môi trường kiểm tra khi khởi động.</li>
+      <li>Dữ liệu mặc định là <b>seed</b> và dữ liệu tổng hợp. Dữ liệu production không rời production. <b>Bí danh hóa</b> không phải <b>ẩn danh hóa</b>, và văn bản tự do gần như không thể ẩn danh hóa tự động. Mọi kênh đi ra thế giới thật phải bị chặn ở tầng gửi.</li>
+      <li><b>Feature flag</b> tách deploy khỏi phát hành. Có bốn loại với tuổi thọ khác nhau. Cờ release phải có chủ và hạn xóa; cờ không xóa là nợ, và code chết có thể sống lại.</li>
+      <li><b>Thăng cấp bản phát hành:</b> một digest đi qua staging lên production, có người duyệt và sổ ghi lại; sửa gấp cũng đi qua cùng quy trình.</li>
+      <li>Quyền vào production theo đặc quyền tối thiểu: không tài khoản dùng chung, đọc là mặc định, ghi là ngoại lệ có thời hạn, <b>truy cập khẩn cấp</b> có ghi lại, mỗi lần xem dữ liệu khách hàng có lý do.</li>
+    </ul>
+    <p><b>Kết thúc Phần I.</b> Mười hai chương vừa qua đi từ vai trò của một kiến trúc sư (1.1), quy trình phát triển (1.2), cấu trúc một ứng dụng (1.3), qua mạng, API, backend, hệ điều hành và runtime (1.4–1.10), tới đóng gói, deploy và các môi trường (1.11–1.12). Bước tiếp theo là <a href="../../syllabus.html?id=A1">Bài kiểm tra tổng hợp Phần I</a>: truy vết trọn một request, chẩn đoán sự cố và thiết kế cách đóng gói, môi trường cho EAP. Sau đó, Phần II bắt đầu với <a href="../../syllabus.html?id=2.1">2.1 Database Fundamentals</a>, đi sâu vào thành phần đã xuất hiện trong gần như mọi chương của Phần I.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>The Twelve-Factor App — III. Config; IV. Backing services; V. Build, release, run; X. Dev/prod parity. <a href="https://12factor.net/">12factor.net</a></li>
+      <li>Node.js — “Node.js, the difference between development and production”. <a href="https://nodejs.org/en/learn/getting-started/nodejs-the-difference-between-development-and-production">nodejs.org/en/learn</a></li>
+      <li>Docker Documentation — “Merge Compose files”, “Use multiple Compose files”; <code>docker compose config</code>; interpolation và file <code>.env</code>. <a href="https://docs.docker.com/compose/how-tos/multiple-compose-files/">docs.docker.com/compose</a></li>
+      <li>Vite — “Env Variables and Modes”. <a href="https://vite.dev/guide/env-and-mode">vite.dev</a></li>
+      <li>Pete Hodgson — “Feature Toggles (aka Feature Flags)”, martinfowler.com, 2017. <a href="https://martinfowler.com/articles/feature-toggles.html">martinfowler.com</a>; OpenFeature. <a href="https://openfeature.dev/">openfeature.dev</a></li>
+      <li>U.S. Securities and Exchange Commission — Release No. 34-70694, In the Matter of Knight Capital Americas LLC (2013); thông cáo báo chí 2013-222. <a href="https://www.sec.gov/news/press-release/2013-222">sec.gov</a></li>
+      <li>GitLab — “Postmortem of database outage of January 31” (2017). <a href="https://about.gitlab.com/blog/postmortem-of-database-outage-of-january-31/">about.gitlab.com</a></li>
+      <li>Regulation (EU) 2016/679 (GDPR), Recital 26 và Điều 4(5) về pseudonymisation. <a href="https://eur-lex.europa.eu/eli/reg/2016/679/oj">eur-lex.europa.eu</a></li>
+      <li>Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15 (hiệu lực từ 01/01/2026); Nghị định 356/2025/NĐ-CP quy định chi tiết. <a href="https://vbpl.vn/">vbpl.vn</a></li>
+      <li>L. Sweeney — “Simple Demographics Often Identify People Uniquely”, Carnegie Mellon University, Data Privacy Working Paper 3, 2000.</li>
+      <li>A. Narayanan, V. Shmatikov — “Robust De-anonymization of Large Sparse Datasets”, IEEE Symposium on Security and Privacy, 2008.</li>
+      <li>PostgreSQL Documentation — “Customized Options”, <code>ALTER DATABASE … SET</code>, hàm <code>current_setting(setting_name, missing_ok)</code>; <code>CREATE INDEX CONCURRENTLY</code>; <code>lock_timeout</code>. <a href="https://www.postgresql.org/docs/current/">postgresql.org/docs</a></li>
+      <li>IETF RFC 2606 — Reserved Top Level DNS Names (<code>.test</code>, <code>.example</code>). <a href="https://www.rfc-editor.org/rfc/rfc2606">rfc-editor.org</a>; Stripe — “API keys” (khóa test và live). <a href="https://docs.stripe.com/keys">docs.stripe.com</a></li>
+      <li>Betsy Beyer et al. (eds.) — <i>Site Reliability Engineering</i>, O'Reilly, 2016: “Postmortem Culture: Learning from Failure”. <a href="https://sre.google/sre-book/postmortem-culture/">sre.google</a></li>
+      <li>Jez Humble, David Farley — <i>Continuous Delivery</i>, Addison-Wesley, 2010: chương về quản lý môi trường và deployment pipeline.</li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

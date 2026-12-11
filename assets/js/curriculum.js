@@ -93,7 +93,7 @@
           k: ["Linux cho backend developer: filesystem, permission, user, process, systemd, log", "Container vs VM: namespaces, cgroups", "Docker image, layer, container, volume, network", "Dockerfile tốt: multi-stage, non-root, tận dụng cache layer", "Docker Compose cho hệ nhiều thành phần", "Reverse proxy và TLS termination", "Deploy cơ bản và downtime khi deploy"],
           pre: ["1.9"], out: "CI/CD ở 6.15; Kubernetes và hạ tầng ở 6.16.",
           cs: "Container hóa EAP v0.1 (web, api, postgres) bằng Docker Compose." },
-        { id: "1.12", t: "Các môi trường Development, Staging và Production",
+        { id: "1.12", t: "Các môi trường Development, Staging và Production", s: "written",
           q: "Vì sao “chạy được trên máy tôi” không có nghĩa là chạy được trên production?",
           k: ["Mục đích của từng môi trường", "Environment parity (12-Factor dev/prod parity)", "Cấu hình theo môi trường và quản lý secret", "Dữ liệu test, seed, ẩn danh hóa dữ liệu production", "Feature flag", "Build once, deploy many — promotion pipeline", "Quyền truy cập production và lý do giới hạn"],
           pre: ["1.11", "1.2"], out: "Tự động hóa pipeline ở 6.15; quản lý secret chuyên sâu ở 6.8.",
