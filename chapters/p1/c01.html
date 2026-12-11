@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.1 · Tổng quan về Software Engineering — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.1">
+<article id="content" class="doc">
+
+  <h1>Chương 1.1 · Tổng quan về Software Engineering</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Thời lượng ước tính: 3–4 giờ · Tiên quyết: không có — đây là điểm khởi đầu</p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Giải thích được vì sao <em>lập trình</em> và <em>kỹ thuật phần mềm</em> là hai việc khác nhau, dựa trên ba trục: thời gian, quy mô và sự đánh đổi. <span class="level-tag">L1</span></li>
+      <li>Phân biệt được độ phức tạp cốt lõi với độ phức tạp ngẫu nhiên, và chỉ ra ví dụ của từng loại trong một hệ thống thật. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Mô tả một tính năng dưới dạng một hệ thống: Input, Process, Output, State, Feedback, Data Flow, ranh giới và môi trường. <span class="level-tag">L2</span></li>
+      <li>Xác định một vấn đề thuộc cấp Code, Component, Application hay System, và nhận ra khi triệu chứng với nguyên nhân nằm ở hai cấp khác nhau. <span class="level-tag">L2</span></li>
+      <li>Đọc một đồ thị phụ thuộc để tìm điểm nghẽn, điểm lỗi đơn lẻ và dự đoán đường lan của một sự cố. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Mô tả được case study Enterprise AI Platform và lộ trình tiến hóa của nó qua 8 phần học. <span class="level-tag">L1</span></li>
+      <li>Tự đánh giá vị trí của mình trên lộ trình Developer → Engineer → System Designer → Architect / Tech Lead và những năng lực cần bổ sung. <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Một tính năng có thể đúng hoàn toàn vào ngày nó được viết, nhưng vẫn trở thành vấn đề sáu tháng sau. Chương này giải thích vì sao như vậy.</p>
+
+    <h3>Một câu chuyện quen thuộc</h3>
+    <p>Hãy hình dung bạn xây tính năng “chatbot trả lời câu hỏi dựa trên tài liệu nội bộ” trong một cuối tuần. Backend Node.js nhận câu hỏi, tìm vài đoạn tài liệu liên quan,
+      ghép chúng vào prompt rồi gọi một LLM API. Frontend Vue hiển thị câu trả lời. Buổi demo thứ Hai thành công. Code không có lỗi nào bạn biết.</p>
+    <p>Sáu tháng sau, sản phẩm có 200 doanh nghiệp dùng. Một số chuyện bắt đầu xảy ra:</p>
+    <ul>
+      <li>Câu trả lời có lúc mất 15 giây, có lúc 2 giây, và không ai giải thích được vì sao.</li>
+      <li>Nhân viên của công ty A thấy một đoạn trích từ tài liệu của công ty B.</li>
+      <li>Sửa một lỗi định dạng câu trả lời làm hỏng tính năng xuất báo cáo, vì hai chỗ dùng chung một hàm.</li>
+      <li>Hóa đơn LLM tăng gấp ba trong khi số người dùng chỉ tăng 40%.</li>
+      <li>Một thành viên mới cần ba tuần mới dám sửa module chat, vì không ai còn nhớ tại sao code lại được viết như vậy.</li>
+    </ul>
+    <p>Đoạn code cuối tuần đó không “sai”. Thứ đã thay đổi là <b>thời gian</b> (code phải sống lâu và liên tục bị sửa), <b>quy mô</b> (nhiều người dùng hơn, nhiều dữ liệu hơn, nhiều người cùng sửa code hơn)
+      và những <b>đánh đổi</b> đã được đưa ra mà không ai ý thức rằng mình đang đánh đổi. Khoảng cách giữa “code chạy được” và “hệ thống bền vững dưới tác động của thời gian và quy mô” chính là phạm vi của kỹ thuật phần mềm.</p>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>Đây là chương mở đầu của cả giáo trình. Nó cung cấp hai thứ mà mọi chương sau đều dùng:</p>
+    <ol>
+      <li><b>Một lăng kính:</b> tư duy hệ thống (System Thinking). Từ Chương 1.3 tới Phần VIII, bạn sẽ liên tục hỏi: dữ liệu vào là gì, nó được xử lý ở đâu, state nằm ở đâu, nó phụ thuộc vào ai, và khi một phần hỏng thì chuyện gì xảy ra.</li>
+      <li><b>Một bộ từ vựng:</b> độ phức tạp cốt lõi và ngẫu nhiên, phụ thuộc, điểm nghẽn, điểm lỗi đơn lẻ, lỗi dây chuyền, các cấp độ của vấn đề. Đây là những từ mà architect dùng để nói chuyện với nhau.</li>
+    </ol>
+    <p>Chương này cũng giới thiệu chính thức <b>Enterprise AI Platform (EAP)</b>, hệ thống giả lập mà bạn sẽ thiết kế lại nhiều lần trong suốt chương trình.</p>
+
+    <h3>Vấn đề mà chương này giải quyết</h3>
+    <p>Developer thường tối ưu cho <em>tính đúng cục bộ</em>: hàm này trả về đúng kết quả, màn hình này hiển thị đúng. Đó là điều kiện cần. Nhưng những thuộc tính quan trọng nhất của một sản phẩm,
+      như tốc độ, an toàn, khả năng chịu lỗi, chi phí và tốc độ thay đổi, không nằm trong bất kỳ hàm riêng lẻ nào. Chúng chỉ xuất hiện khi các phần được ghép lại. Nếu không có cách nhìn ở cấp hệ thống,
+      bạn sẽ liên tục sửa triệu chứng thay vì nguyên nhân, và mỗi lần sửa lại tạo ra triệu chứng mới.</p>
+
+    <h3>Liên hệ với những gì bạn đã biết</h3>
+    <p>Bạn đã có sẵn nhiều trực giác cần thiết. Pinia store của Vue là <em>state</em>. Luồng “component gọi action, action gọi API, API cập nhật store, store làm component render lại” là một <em>data flow</em> có <em>feedback</em>.
+      Khi tích hợp LLM, bạn đã gặp <em>phụ thuộc bên ngoài</em> có độ trễ cao và không ổn định. Chương này đặt tên cho những trực giác đó và mở rộng chúng từ một ứng dụng ra cả một hệ thống.</p>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 Software Engineering: lập trình cộng với thời gian, quy mô và đánh đổi</h3>
+      <aside class="callout" data-kind="term" data-term="Software Engineering" data-vi="Kỹ thuật phần mềm">
+        <p><strong>Kỹ thuật phần mềm (Software Engineering)</strong> — việc áp dụng một cách tiếp cận có hệ thống, có kỷ luật và đo lường được vào phát triển, vận hành và bảo trì phần mềm
+          (định nghĩa của IEEE Std 610.12-1990). Diễn đạt ngắn gọn hơn của nhóm tác giả <i>Software Engineering at Google</i>: kỹ thuật phần mềm là “lập trình được tích phân theo thời gian”.</p>
+      </aside>
+      <p>Thuật ngữ “software engineering” được phổ biến rộng rãi từ hội nghị của NATO năm 1968 ở Garmisch (Đức). Hội nghị được tổ chức khi ngành phần mềm nhận ra các dự án lớn liên tục trễ hạn, vượt ngân sách và không đáng tin cậy.
+        Tên gọi được chọn có chủ đích: phần mềm cần được làm với kỷ luật của một ngành kỹ thuật, giống xây cầu hay thiết kế mạch điện.</p>
+      <p>Định nghĩa của IEEE nói <em>làm gì</em>. Định nghĩa “lập trình được tích phân theo thời gian” giải thích <em>vì sao</em> nó khác lập trình. Hãy tách ra ba trục.</p>
+
+      <h4>Trục 1 — Thời gian</h4>
+      <p>Một script dùng một lần và một hệ thống phải sống 5 năm có thể giống hệt nhau ở dòng code đầu tiên. Khác biệt nằm ở chỗ hệ thống sống lâu sẽ phải <b>thay đổi</b>: thư viện ra phiên bản mới,
+        lỗ hổng bảo mật được công bố, nghiệp vụ đổi, người viết code nghỉ việc. Nhóm tác giả <i>Software Engineering at Google</i> gọi một codebase là <b>bền vững (sustainable)</b> khi
+        bạn có khả năng thay đổi mọi thứ cần thay đổi một cách an toàn trong suốt vòng đời của nó.</p>
+      <p>Thời gian còn làm xuất hiện một hiện tượng khó chịu, được gọi là <b>Hyrum's Law</b>: khi một API có đủ nhiều người dùng, mọi hành vi quan sát được của hệ thống đều sẽ có người phụ thuộc vào,
+        bất kể tài liệu hứa hẹn điều gì. Ví dụ: API của bạn chưa bao giờ hứa sắp xếp kết quả theo thời gian, nhưng nó tình cờ luôn trả về như vậy. Sau một năm, một client dựa vào thứ tự đó.
+        Đến khi bạn đổi truy vấn để tăng tốc, client đó hỏng. Bạn không làm sai hợp đồng, nhưng vẫn gây ra sự cố. Càng sống lâu, hệ thống càng tích lũy những ràng buộc ngầm như vậy.</p>
+
+      <h4>Trục 2 — Quy mô</h4>
+      <p>Quy mô có nhiều chiều: số người dùng, lượng dữ liệu, số dòng code, và quan trọng nhất là <b>số người cùng làm việc</b>. Trong <i>The Mythical Man-Month</i> (1975), Fred Brooks chỉ ra rằng
+        n người cần tới n(n−1)/2 kênh giao tiếp: 3 người có 3 kênh, 6 người có 15 kênh, 20 người có 190 kênh. Đây là lý do của “Brooks's law”: thêm người vào một dự án phần mềm đang trễ sẽ làm nó trễ hơn,
+        vì người mới cần được hướng dẫn và chi phí phối hợp tăng nhanh hơn năng suất.</p>
+      <p>Hệ quả về kiến trúc: khi nhiều người cùng sửa một hệ thống, cấu trúc của hệ thống phải giúp họ <em>không cần nói chuyện với nhau</em> cho mọi thay đổi. Ranh giới module rõ ràng (Phần III)
+        trước hết là công cụ giảm chi phí giao tiếp, sau đó mới là công cụ kỹ thuật.</p>
+
+      <h4>Trục 3 — Đánh đổi</h4>
+      <aside class="callout" data-kind="term" data-term="Trade-off" data-vi="Sự đánh đổi">
+        <p><strong>Sự đánh đổi (Trade-off)</strong> — tình huống mà để được nhiều hơn ở một thuộc tính, bạn phải chấp nhận ít hơn ở một thuộc tính khác. Ví dụ: nhanh hơn nhưng tốn tiền hơn, linh hoạt hơn nhưng phức tạp hơn.</p>
+      </aside>
+      <p>Lập trình chủ yếu trả lời câu hỏi “làm sao cho chạy được?”. Kỹ thuật phần mềm trả lời thêm câu hỏi “trong các cách chạy được, cách nào phù hợp với ràng buộc của chúng ta, và ta chấp nhận mất gì?”.
+        Cache giúp nhanh hơn nhưng có thể trả dữ liệu cũ. Tách service giúp các team độc lập hơn nhưng làm việc debug khó hơn. Dùng model LLM lớn hơn cho câu trả lời tốt hơn nhưng chậm và đắt hơn.
+        Không có lựa chọn nào “miễn phí”. Một quyết định tốt là quyết định mà người đưa ra <em>biết mình đang trả giá gì</em> và cái giá đó chấp nhận được trong bối cảnh hiện tại.</p>
+
+      <table>
+        <thead><tr><th>Khía cạnh</th><th>Lập trình (Programming)</th><th>Kỹ thuật phần mềm (Software Engineering)</th></tr></thead>
+        <tbody>
+          <tr><td>Câu hỏi chính</td><td>Làm sao để chạy đúng?</td><td>Làm sao để chạy đúng, tiếp tục đúng khi thay đổi, và với chi phí chấp nhận được?</td></tr>
+          <tr><td>Đơn vị công việc</td><td>Hàm, màn hình, tính năng</td><td>Hệ thống trong suốt vòng đời của nó</td></tr>
+          <tr><td>Tầm nhìn thời gian</td><td>Tới lúc tính năng chạy</td><td>Tới lúc hệ thống ngừng sử dụng</td></tr>
+          <tr><td>Thước đo thành công</td><td>Kết quả đúng</td><td>Kết quả đúng + chi phí thay đổi thấp + vận hành ổn định + rủi ro được kiểm soát</td></tr>
+          <tr><td>Công cụ đặc trưng</td><td>Ngôn ngữ, framework, debugger</td><td>Thêm: kiểm thử tự động, review, kiến trúc, quan sát hệ thống, quy trình, tài liệu quyết định</td></tr>
+        </tbody>
+      </table>
+
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Kỹ thuật phần mềm là quy trình nặng nề và tài liệu dày, chỉ dành cho công ty lớn.”
+          <b>Thực tế:</b> mục tiêu của kỹ thuật phần mềm là làm cho thay đổi <em>rẻ và an toàn</em>. Một bộ test chạy trong 2 phút hay một quy ước đặt tên module cũng là kỹ thuật phần mềm. Nặng hay nhẹ tùy vào quy mô và rủi ro.
+          <b>Hệ quả nếu hiểu sai:</b> team nhỏ bỏ qua mọi kỷ luật vì cho rằng “chưa cần”, rồi tới khi cần thì chi phí áp dụng đã quá cao vì hệ thống đã quá rối.</p>
+      </aside>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 Độ phức tạp cốt lõi và độ phức tạp ngẫu nhiên</h3>
+      <p>Năm 1986, Fred Brooks viết bài luận “No Silver Bullet — Essence and Accident in Software Engineering”. Luận điểm chính: không có một tiến bộ công nghệ hay phương pháp quản lý đơn lẻ nào
+        hứa hẹn cải thiện năng suất, độ tin cậy hay sự đơn giản lên gấp mười lần trong vòng một thập kỷ. Lý do là phần lớn khó khăn của phần mềm nằm ở bản chất của bài toán, không nằm ở công cụ.</p>
+      <aside class="callout" data-kind="term" data-term="Essential Complexity" data-vi="Độ phức tạp cốt lõi">
+        <p><strong>Độ phức tạp cốt lõi (Essential Complexity)</strong> — độ phức tạp vốn có của bài toán cần giải. Nó vẫn tồn tại dù bạn dùng ngôn ngữ, framework hay công cụ nào.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Accidental Complexity" data-vi="Độ phức tạp ngẫu nhiên">
+        <p><strong>Độ phức tạp ngẫu nhiên (Accidental Complexity)</strong> — độ phức tạp sinh ra từ cách ta giải bài toán: công cụ, cách biểu diễn, quyết định thiết kế, thói quen. Về nguyên tắc có thể giảm hoặc loại bỏ.</p>
+      </aside>
+
+      <h4>Bốn thuộc tính cốt lõi của phần mềm theo Brooks</h4>
+      <p>Brooks chỉ ra bốn thuộc tính làm phần mềm khó một cách cốt lõi. Hãy xem mỗi thuộc tính xuất hiện thế nào trong EAP:</p>
+      <dl class="concept-grid">
+        <dt>Complexity</dt>
+        <dd>Số trạng thái và tổ hợp tăng rất nhanh. EAP có nhiều tenant × nhiều vai trò × quyền theo từng kho tri thức × nhiều ngôn ngữ tài liệu × nhiều loại file. Mỗi tổ hợp là một trường hợp phải đúng.</dd>
+        <dt>Conformity</dt>
+        <dd>Phần mềm phải thích nghi với những thứ con người đặt ra, không theo một quy luật tự nhiên nào: SSO của từng doanh nghiệp, định dạng API của nhà cung cấp LLM, quy định về lưu trữ dữ liệu cá nhân. Bạn không chọn được chúng.</dd>
+        <dt>Changeability</dt>
+        <dd>Phần mềm luôn bị yêu cầu thay đổi, chính vì nó <em>có thể</em> thay đổi. Model LLM mới ra mỗi vài tháng, khách hàng muốn tính năng mới, giá API thay đổi.</dd>
+        <dt>Invisibility</dt>
+        <dd>Phần mềm không có hình dạng hình học tự nhiên. Không thể “nhìn” một hệ thống như nhìn bản vẽ một tòa nhà. Đây là lý do giáo trình dành cả Phần VII cho việc vẽ và mô tả kiến trúc (C4, sequence diagram, DFD).</dd>
+      </dl>
+
+      <h4>Độ phức tạp ngẫu nhiên trông như thế nào</h4>
+      <p>Trong EAP, độ phức tạp ngẫu nhiên có thể là: ba định dạng ngày giờ khác nhau trong ba module; logic retry gọi LLM được viết lại bảy lần ở bảy chỗ, mỗi chỗ một kiểu; một hàm <code>utils</code> 900 dòng mà ai cũng import;
+        boilerplate của framework; tên biến <code>data2</code>; hai bảng lưu cùng một thông tin mà không ai biết bảng nào là đúng. Không cái nào trong số này đến từ bài toán “hỏi đáp tài liệu cho doanh nghiệp”. Chúng đến từ <em>cách</em> ta xây.</p>
+
+      <aside class="callout" data-kind="principle">
+        <p><b>Độ phức tạp cốt lõi không mất đi khi bị “đơn giản hóa”. Nó chỉ chuyển chỗ.</b> Giả sử bạn “đơn giản hóa” phân quyền bằng cách bỏ qua ranh giới tenant khi tìm kiếm tài liệu. Code ngắn đi,
+          nhưng độ phức tạp chuyển thành sự cố rò rỉ dữ liệu, rồi thành quy trình xử lý sự cố và cam kết pháp lý. Việc của architect là <em>mô hình hóa trung thực</em> phần cốt lõi
+          và <em>giữ phần ngẫu nhiên ở mức thấp nhất</em>.
+          <br><b>Ngoại lệ:</b> đôi khi có thể loại bỏ một phần độ phức tạp cốt lõi bằng cách thay đổi chính bài toán, tức là thương lượng lại yêu cầu. Ví dụ: “phiên bản đầu chỉ hỗ trợ PDF có text, chưa hỗ trợ PDF scan”.
+          Đây là quyết định nghiệp vụ, không phải kỹ thuật, và phải được nói ra rõ ràng.</p>
+      </aside>
+
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Framework tốt hơn, hoặc AI viết code, sẽ loại bỏ độ phức tạp.”
+          <b>Thực tế:</b> công cụ giảm được độ phức tạp ngẫu nhiên, ví dụ bớt boilerplate hay viết nhanh hơn. Chúng không làm bài toán phân quyền đa tenant đơn giản đi. Code do AI sinh ra mà không được review kỹ còn có thể <em>tăng</em> độ phức tạp ngẫu nhiên:
+          nhiều cách làm khác nhau cho cùng một việc, abstraction không cần thiết, logic trùng lặp.
+          <b>Hệ quả nếu hiểu sai:</b> team đổi công cụ liên tục để tìm “viên đạn bạc” trong khi vấn đề thật là mô hình nghiệp vụ chưa rõ ràng.</p>
+      </aside>
+      <p>Ở Chương 6.6 (Maintainability), bạn sẽ gặp một định nghĩa thực dụng hơn của John Ousterhout: độ phức tạp là bất cứ điều gì trong cấu trúc của hệ thống làm nó khó hiểu và khó sửa.
+        Định nghĩa đó giúp <em>đo</em> độ phức tạp. Định nghĩa của Brooks giúp <em>phân loại</em> nguồn gốc của nó.</p>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 Tư duy hệ thống (System Thinking)</h3>
+      <aside class="callout" data-kind="term" data-term="System Thinking" data-vi="Tư duy hệ thống">
+        <p><strong>Tư duy hệ thống (System Thinking)</strong> — cách phân tích một đối tượng như một tập các thành phần có liên kết với nhau, có mục đích chung, và có hành vi tổng thể không thể suy ra chỉ bằng cách xem từng thành phần riêng lẻ.</p>
+      </aside>
+      <p>Trong <i>Thinking in Systems</i>, Donella Meadows định nghĩa hệ thống gồm ba thứ: các <b>phần tử</b>, các <b>liên kết</b> giữa chúng, và một <b>chức năng hay mục đích</b>. Điều đáng chú ý là
+        thay đổi phần tử thường ít làm thay đổi hành vi hệ thống bằng thay đổi liên kết hoặc mục đích. Đổi PostgreSQL sang một database khác (phần tử) thường ít ảnh hưởng tới hành vi của EAP bằng việc
+        đổi xử lý tài liệu từ đồng bộ sang bất đồng bộ (liên kết).</p>
+      <p>Với phần mềm, ta dùng một bộ khái niệm cụ thể hơn. Lấy ví dụ: <em>“một nhân viên hỏi chatbot của EAP: Chính sách nghỉ phép năm nay là gì?”</em></p>
+
+      <dl class="concept-grid">
+        <dt>Input</dt>
+        <dd>Những gì đi vào hệ thống: câu hỏi, danh tính người hỏi, tenant của họ, lịch sử hội thoại. Bạn sẽ thấy input không chỉ là “câu hỏi”. Danh tính và tenant cũng là input, và chúng quyết định kết quả.</dd>
+        <dt>Process</dt>
+        <dd>Các bước biến đổi: xác thực, kiểm tra quyền, tìm đoạn tài liệu liên quan, ghép prompt, gọi LLM, hậu xử lý, lưu lịch sử.</dd>
+        <dt>Output</dt>
+        <dd>Những gì đi ra: câu trả lời có trích dẫn nguồn (stream từng phần), bản ghi lịch sử, log, số token đã tiêu thụ. Output cũng không chỉ là thứ người dùng thấy.</dd>
+        <dt>State</dt>
+        <dd>Những gì hệ thống nhớ giữa các lần xử lý và ảnh hưởng tới lần xử lý sau: tài liệu đã index, lịch sử hội thoại, bộ đếm quota token, cache. Vì có state, <em>cùng một input có thể cho output khác nhau</em>. Đó là nguồn gốc của rất nhiều lỗi “không tái hiện được”.</dd>
+        <dt>Feedback</dt>
+        <dd>Output quay lại ảnh hưởng tới input hoặc state sau này: người dùng bấm “câu trả lời không hữu ích”, team sửa prompt; câu trả lời được lưu vào lịch sử rồi trở thành input của lượt hỏi sau.</dd>
+        <dt>Data Flow</dt>
+        <dd>Đường đi của dữ liệu qua các thành phần: nó được sao chép ở đâu, biến đổi ở đâu, lưu ở đâu. Mỗi bản sao là một chỗ có thể lệch nhau (Chương 2.10).</dd>
+        <dt>Ranh giới và môi trường</dt>
+        <dd>Cái gì nằm trong quyền kiểm soát của bạn (code, database) và cái gì nằm ngoài (nhà cung cấp LLM, IdP của doanh nghiệp, mạng Internet). Bạn thiết kế được phần bên trong, nhưng chỉ có thể <em>phòng thủ</em> trước môi trường.</dd>
+      </dl>
+
+      <aside class="callout" data-kind="term" data-term="State" data-vi="Trạng thái">
+        <p><strong>Trạng thái (State)</strong> — dữ liệu mà hệ thống ghi nhớ giữa các lần xử lý, và có ảnh hưởng tới kết quả của các lần xử lý sau. Chương 1.3 phân tích state nằm ở đâu và hệ quả của từng vị trí.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Feedback Loop" data-vi="Vòng phản hồi">
+        <p><strong>Vòng phản hồi (Feedback Loop)</strong> — chuỗi quan hệ nhân quả trong đó output của hệ thống quay lại ảnh hưởng tới chính nó. Vòng <em>tăng cường</em> (reinforcing) khuếch đại thay đổi. Vòng <em>cân bằng</em> (balancing) kéo hệ thống về một mục tiêu.</p>
+      </aside>
+
+      <h4>Hai loại vòng phản hồi trong hệ thống phần mềm</h4>
+      <p><b>Vòng tăng cường</b> là nguồn gốc của nhiều sự cố lớn. Ví dụ điển hình là <em>retry storm</em>: nhà cung cấp LLM chậm lại → request của EAP bị timeout → code tự động thử lại → số request gửi đi tăng gấp đôi, gấp ba →
+        nhà cung cấp càng quá tải → càng nhiều timeout → càng nhiều retry. Một sự cố nhỏ tự khuếch đại thành sự cố lớn. Chương 5.15 sẽ dạy cách phá vòng này bằng backoff, jitter và retry budget.</p>
+      <p><b>Vòng cân bằng</b> là thứ ta chủ động thiết kế để giữ hệ thống ổn định. Ví dụ: autoscaling (tải tăng → thêm máy → tải trên mỗi máy giảm), rate limiting (một tenant gửi quá nhiều → bị từ chối bớt → tải trở lại ngưỡng),
+        circuit breaker (dependency lỗi nhiều → ngừng gọi → dependency có thời gian hồi phục).</p>
+
+      <h4>Thuộc tính nổi lên (emergent property)</h4>
+      <aside class="callout" data-kind="term" data-term="Emergent Property" data-vi="Thuộc tính nổi lên">
+        <p><strong>Thuộc tính nổi lên (Emergent Property)</strong> — thuộc tính chỉ tồn tại ở cấp toàn hệ thống, sinh ra từ sự tương tác giữa các thành phần. Không thành phần đơn lẻ nào sở hữu nó.</p>
+      </aside>
+      <p>Độ trễ của một câu trả lời không nằm trong hàm gọi LLM. Nó là tổng (và tương tác) của mạng, database, retrieval, LLM, hàng đợi và cả các request khác đang cạnh tranh tài nguyên. Bảo mật cũng vậy: mọi thành phần đều “an toàn”
+        nhưng cách chúng được nối với nhau vẫn có thể để lộ dữ liệu. Đây là lý do các thuộc tính chất lượng như hiệu năng, tính sẵn sàng và bảo mật là <b>thuộc tính của hệ thống</b>, và phải được thiết kế ở cấp kiến trúc (Chương 3.4, 6.1).</p>
+
+      <aside class="callout" data-kind="foundation">
+        <p>Hệ quả trực tiếp của thuộc tính nổi lên: <b>bạn không thể kiểm chứng một thuộc tính hệ thống chỉ bằng unit test.</b> Unit test chứng minh từng phần đúng. Hiệu năng, khả năng chịu lỗi và cách ly dữ liệu
+          phải được kiểm chứng khi các phần đã ghép lại: integration test, load test, chaos test, quan sát trên production.</p>
+      </aside>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 Bốn cấp độ của vấn đề: Code, Component, Application, System</h3>
+      <p>Khi gặp một vấn đề, câu hỏi đầu tiên của người làm kỹ thuật giỏi không phải là “sửa thế nào?” mà là “vấn đề này thuộc cấp nào?”. Mỗi cấp có loại lỗi, công cụ chẩn đoán và cách sửa khác nhau.</p>
+      <table>
+        <thead><tr><th style="width:13%">Cấp</th><th>Phạm vi</th><th>Ví dụ lỗi điển hình</th><th>Công cụ chẩn đoán</th><th>Cách sửa thường gặp</th></tr></thead>
+        <tbody>
+          <tr><td><b>Code</b></td><td>Một hàm, một đoạn logic</td><td>Sai điều kiện biên, xử lý <code>null</code> sai, quên <code>await</code>, sai múi giờ</td><td>Debugger, unit test, đọc code</td><td>Sửa vài dòng</td></tr>
+          <tr><td><b>Component</b></td><td>Một module, class, package có interface</td><td>Interface khó dùng đúng; một module ôm hai trách nhiệm; phụ thuộc vòng</td><td>Review thiết kế, test tích hợp module, phân tích phụ thuộc</td><td>Tái cấu trúc interface, tách trách nhiệm</td></tr>
+          <tr><td><b>Application</b></td><td>Một đơn vị chạy và deploy được (một process)</td><td>Rò rỉ bộ nhớ; event loop bị chặn; cấu hình khởi động sai; connection pool cạn</td><td>Profiler, metric của process, log ứng dụng</td><td>Sửa cách dùng tài nguyên, cấu hình, cấu trúc bên trong ứng dụng</td></tr>
+          <tr><td><b>System</b></td><td>Nhiều ứng dụng + hạ tầng + dịch vụ bên ngoài</td><td>Lỗi mạng; dữ liệu lệch giữa các kho; quá tải lan từ dịch vụ này sang dịch vụ khác; thiếu năng lực xử lý</td><td>Distributed tracing, metric toàn hệ thống, phân tích phụ thuộc</td><td>Thay đổi kiến trúc: thêm queue, cache, redundancy, timeout, thay đổi ranh giới</td></tr>
+        </tbody>
+      </table>
+
+      <aside class="callout" data-kind="principle">
+        <p><b>Triệu chứng và nguyên nhân thường nằm ở hai cấp khác nhau.</b> Hệ thống chậm (triệu chứng cấp System) có thể do một truy vấn N+1 (nguyên nhân cấp Code). Ngược lại, một “bug” trông như lỗi code,
+          kiểu “vừa lưu xong mà đọc lại vẫn thấy giá trị cũ”, có thể do kiến trúc đọc từ bản sao chưa kịp đồng bộ (nguyên nhân cấp System, Chương 5.6).
+          Vì vậy, trước khi sửa, hãy xác định <em>cấp của nguyên nhân</em>, không chỉ cấp của triệu chứng.</p>
+      </aside>
+
+      <aside class="callout" data-kind="practice">
+        <p><b>Một câu hỏi chẩn đoán nhanh:</b> “Lỗi này có tái hiện được trên <em>một</em> process, với <em>input cố định</em> và <em>state cố định</em> không?”
+          Nếu có, nhiều khả năng nguyên nhân ở cấp Code hoặc Component. Nếu lỗi chỉ xuất hiện khi có tải, khi có nhiều instance, khi mạng chậm, hoặc “thỉnh thoảng”, hãy nghĩ tới cấp Application hoặc System:
+          concurrency, state dùng chung, thời gian, mạng, dữ liệu lệch nhau.</p>
+      </aside>
+
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Lỗi xuất hiện ở đâu thì sửa ở đó.”
+          <b>Thực tế:</b> sửa ở triệu chứng thường chỉ che lỗi lại. Ví dụ: tăng timeout từ 10 giây lên 60 giây để “hết lỗi timeout” khi nguyên nhân là một truy vấn thiếu index. Kết quả là request giữ kết nối lâu hơn, connection pool cạn nhanh hơn, và sự cố chuyển sang một chỗ khác.
+          <b>Hệ quả:</b> hệ thống tích lũy các bản vá chồng lên nhau, mỗi bản vá là một độ phức tạp ngẫu nhiên mới.</p>
+      </aside>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 Phụ thuộc, điểm nghẽn, điểm lỗi đơn lẻ và tác động dây chuyền</h3>
+      <aside class="callout" data-kind="term" data-term="Dependency" data-vi="Sự phụ thuộc">
+        <p><strong>Sự phụ thuộc (Dependency)</strong> — A phụ thuộc B khi A không thể thực hiện đúng chức năng của mình nếu B thay đổi hoặc hỏng.</p>
+      </aside>
+      <p>Định nghĩa này rộng hơn “A import B”. Có ít nhất sáu loại phụ thuộc, và các loại ẩn thường nguy hiểm nhất vì không ai nhìn thấy chúng trên sơ đồ:</p>
+      <table>
+        <thead><tr><th style="width:20%">Loại</th><th>Mô tả</th><th>Ví dụ trong EAP</th></tr></thead>
+        <tbody>
+          <tr><td>Code</td><td>A gọi hàm hoặc import module của B</td><td>Module Chat import hàm <code>checkPermission</code> của module Identity</td></tr>
+          <tr><td>Runtime</td><td>A gọi B qua mạng khi đang chạy</td><td>Backend gọi API của nhà cung cấp LLM</td></tr>
+          <tr><td>Dữ liệu</td><td>A và B đọc/ghi cùng một dữ liệu hoặc cùng giả định về schema</td><td>Analytics đọc thẳng bảng <code>messages</code> của Chat. Đổi tên cột là Analytics hỏng</td></tr>
+          <tr><td>Thời gian (temporal)</td><td>A chỉ hoạt động khi B sẵn sàng <em>cùng lúc</em></td><td>Upload tài liệu chờ xử lý xong mới trả lời, nên khi bộ trích xuất PDF chậm thì upload treo</td></tr>
+          <tr><td>Vận hành</td><td>Thứ tự deploy, cấu hình, hạ tầng dùng chung</td><td>Phải chạy migration trước khi deploy code mới; hai ứng dụng dùng chung một connection pool</td></tr>
+          <tr><td>Con người và tổ chức</td><td>A cần người hoặc team của B làm gì đó</td><td>Chỉ một người hiểu module tính phí; người đó nghỉ phép thì không ai dám sửa</td></tr>
+        </tbody>
+      </table>
+
+      <h4>Điểm nghẽn (Bottleneck)</h4>
+      <aside class="callout" data-kind="term" data-term="Bottleneck" data-vi="Điểm nghẽn">
+        <p><strong>Điểm nghẽn (Bottleneck)</strong> — thành phần có năng lực xử lý thấp nhất trên một luồng công việc. Nó quyết định thông lượng (throughput) của cả luồng.</p>
+      </aside>
+      <p>Ý tưởng này được Eliyahu Goldratt phổ biến qua <i>The Goal</i> (1984) dưới tên Theory of Constraints. Ví dụ: EAP chạy 4 instance API, mỗi instance xử lý được 200 request/giây, tổng cộng 800.
+        Nhưng mọi request cần một kết nối database, và database chỉ cho tối đa 100 kết nối, mỗi truy vấn mất 50 ms. Vậy database chỉ phục vụ được khoảng 100 / 0,05 = 2.000 truy vấn/giây.
+        Nếu mỗi request cần 5 truy vấn, trần thực tế là 400 request/giây, chỉ bằng một nửa năng lực của tầng API. Thêm instance API thứ năm không tăng được thông lượng, mà còn làm tranh chấp kết nối nặng hơn.</p>
+      <aside class="callout" data-kind="principle">
+        <p><b>Tối ưu một thành phần không phải điểm nghẽn không làm tăng thông lượng của hệ thống.</b> Lý do: thông lượng của một chuỗi nối tiếp bị chặn bởi mắt xích yếu nhất. Phần thời gian tiết kiệm được ở chỗ khác chỉ biến thành thời gian chờ trước điểm nghẽn.
+          <br><b>Ngoại lệ:</b> tối ưu chỗ khác vẫn có giá trị nếu mục tiêu là <em>độ trễ</em> của từng request (không phải thông lượng), hoặc chi phí. Và khi điểm nghẽn đã được giải quyết, điểm nghẽn <em>chuyển sang chỗ khác</em>, nên đây là một quá trình lặp, không làm một lần là xong.</p>
+      </aside>
+
+      <h4>Điểm lỗi đơn lẻ (Single Point of Failure)</h4>
+      <aside class="callout" data-kind="term" data-term="Single Point of Failure" data-vi="Điểm lỗi đơn lẻ">
+        <p><strong>Điểm lỗi đơn lẻ (Single Point of Failure, SPOF)</strong> — thành phần mà khi nó hỏng, chức năng của cả hệ thống (hoặc một luồng quan trọng) ngừng hoạt động, vì không có gì thay thế nó.</p>
+      </aside>
+      <p>Trong EAP v0.1, server duy nhất, database duy nhất và nhà cung cấp LLM duy nhất đều là SPOF. Điểm nghẽn và SPOF là hai khái niệm khác nhau: một thành phần có thể là SPOF mà không phải điểm nghẽn
+        (một dịch vụ cấu hình rất nhẹ nhưng chỉ có một bản), hoặc là điểm nghẽn mà không phải SPOF (một cụm worker có 3 máy nhưng vẫn không theo kịp tải).</p>
+      <aside class="callout" data-kind="context">
+        <p>Không phải SPOF nào cũng phải loại bỏ. Loại bỏ SPOF tốn chi phí (thêm máy, thêm độ phức tạp vận hành, thêm vấn đề đồng bộ). Với một công cụ nội bộ mà 30 phút ngừng hoạt động mỗi quý là chấp nhận được, một server duy nhất có thể là lựa chọn đúng.
+          Quyết định phụ thuộc vào yêu cầu về tính sẵn sàng. Chương 4.17 và 6.4 sẽ dạy cách định lượng điều đó.</p>
+      </aside>
+
+      <h4>Tác động dây chuyền (cascading effect)</h4>
+      <aside class="callout" data-kind="term" data-term="Cascading Failure" data-vi="Lỗi dây chuyền">
+        <p><strong>Lỗi dây chuyền (Cascading Failure)</strong> — hiện tượng sự cố ở một thành phần lan sang các thành phần phụ thuộc vào nó, rồi tiếp tục lan rộng. Phạm vi bị ảnh hưởng tối đa của một sự cố hay một thay đổi được gọi là <em>blast radius</em>.</p>
+      </aside>
+      <p>Có hai dạng lan truyền cần phân biệt:</p>
+      <ul>
+        <li><b>Lan truyền của thay đổi</b> (lúc phát triển): sửa schema bảng <code>messages</code> thì Analytics, báo cáo và chức năng xuất dữ liệu đều phải sửa theo. Đây là chủ đề của coupling (Chương 3.6) và impact analysis (Chương 7.5).</li>
+        <li><b>Lan truyền của sự cố</b> (lúc vận hành): một dịch vụ chậm có thể làm sập những chức năng chẳng liên quan gì tới nó. Michael Nygard mô tả rất kỹ cơ chế này trong <i>Release It!</i>.
+          Ví dụ cụ thể: LLM provider chậm → mỗi request chat giữ một kết nối và bộ nhớ lâu hơn → tài nguyên dùng chung (connection pool, bộ nhớ, worker) cạn → cả request <em>đăng nhập</em>, vốn không dùng LLM, cũng bị treo.</li>
+      </ul>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Phụ thuộc nối tiếp làm giảm tính sẵn sàng theo phép nhân.</b> Nếu một request cần server (sẵn sàng 99,9%), database (99,5%) và LLM provider (99%) <em>cùng</em> hoạt động,
+          thì tính sẵn sàng của luồng đó tối đa là 0,999 × 0,995 × 0,99 ≈ 98,4%, tức khoảng 5,8 ngày không phục vụ được mỗi năm. Con số này kém hơn bất kỳ thành phần đơn lẻ nào.
+          Công thức giả định các sự cố độc lập với nhau. Trong thực tế chúng thường liên quan nhau, nên kết quả còn có thể tệ hơn. Chương 6.4 sẽ đi sâu vào phép tính này.</p>
+      </aside>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 Các vai trò: từ Developer tới Architect / Tech Lead</h3>
+      <p>Các vai trò dưới đây khác nhau chủ yếu ở <b>phạm vi quyết định</b> và <b>tầm nhìn thời gian</b>, không phải ở việc có viết code hay không. Ở công ty nhỏ, một người thường đóng nhiều vai cùng lúc. Ở công ty lớn, tên chức danh cũng khác nhau giữa các nơi.</p>
+      <table>
+        <thead><tr><th style="width:15%">Vai trò</th><th>Câu hỏi chính</th><th>Phạm vi quyết định</th><th>Tầm nhìn</th><th>Đầu ra đặc trưng</th></tr></thead>
+        <tbody>
+          <tr><td><b>Developer</b></td><td>Làm sao hiện thực đúng tính năng này?</td><td>Hàm, màn hình, tính năng</td><td>Ngày – tuần</td><td>Code chạy đúng, test</td></tr>
+          <tr><td><b>Software Engineer</b></td><td>Làm sao để tính năng này dễ sửa, dễ kiểm thử, an toàn khi thay đổi?</td><td>Component, module</td><td>Tháng</td><td>Thiết kế module, interface, test tự động, review</td></tr>
+          <tr><td><b>System Designer</b></td><td>Các thành phần nào cần có, chúng giao tiếp ra sao để đáp ứng quy mô và độ tin cậy?</td><td>Ứng dụng và hạ tầng</td><td>Quý – năm</td><td>Sơ đồ hệ thống, ước lượng tải, lựa chọn cache, queue, database</td></tr>
+          <tr><td><b>Software Architect</b></td><td>Cấu trúc nào giúp hệ thống đáp ứng mục tiêu kinh doanh và tiến hóa được, với những đánh đổi nào?</td><td>Toàn hệ thống, ranh giới giữa các team</td><td>Năm</td><td>Quyết định kiến trúc (ADR), nguyên tắc, đánh giá rủi ro, review</td></tr>
+          <tr><td><b>Tech Lead</b></td><td>Team này giao được giá trị bền vững như thế nào?</td><td>Một team và sản phẩm của team</td><td>Tuần – năm</td><td>Định hướng kỹ thuật cho team, phân chia việc, phát triển con người, cân bằng tốc độ và chất lượng</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="opinion">
+        <p>Bước chuyển quan trọng nhất trên lộ trình này không phải là học thêm công nghệ. Nó là chuyển từ câu hỏi <em>“làm thế nào”</em> sang câu hỏi <em>“nên làm cái nào, vì sao, và trả giá gì”</em>.
+          Một architect giỏi thường biết ít framework hơn một senior developer giỏi, nhưng biết rõ hơn nhiều về hệ quả của từng lựa chọn. Và hầu hết architect giỏi vẫn viết code thường xuyên, vì đó là cách duy nhất để quyết định của họ không xa rời thực tế.</p>
+      </aside>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Architect là người vẽ sơ đồ và không code” hoặc “Senior là người biết nhiều framework.”
+          <b>Thực tế:</b> năng lực kiến trúc là khả năng ra quyết định có cơ sở trong điều kiện thiếu thông tin, và giải thích được quyết định đó cho người khác.
+          <b>Hệ quả nếu hiểu sai:</b> hoặc kiến trúc trở thành “tháp ngà” xa rời code, hoặc developer tích lũy công nghệ mà không phát triển được khả năng đánh giá.</p>
+      </aside>
+      <p><b>Áp dụng cho chính bạn:</b> với nền tảng hiện tại (Frontend vững, Backend trung bình, đã tích hợp AI), bạn đã có trực giác tốt về state, UI và phụ thuộc bên ngoài. Những khoảng trống lớn nhất nằm ở
+        dữ liệu (Phần II), hệ phân tán (Phần V) và năng lực ghi nhận, bảo vệ quyết định (Phần VII). Phần VIII sẽ là nơi kinh nghiệm AI hiện có của bạn được đặt vào một khung kiến trúc chặt chẽ.</p>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 Một câu hỏi cho chatbot, nhìn như một hệ thống</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  subgraph ENV["Môi trường — ngoài quyền kiểm soát"]
+    LLM["Nhà cung cấp LLM"]
+  end
+  IN["INPUT<br/>câu hỏi · danh tính · tenant · lịch sử"]
+  subgraph SYS["Ranh giới hệ thống EAP"]
+    P1["Xác thực và<br/>kiểm tra quyền"]
+    P2["Tìm đoạn tài liệu<br/>liên quan"]
+    P3["Ghép prompt"]
+    P4["Hậu xử lý<br/>gắn trích dẫn"]
+    S1[("STATE<br/>tài liệu đã index")]
+    S2[("STATE<br/>lịch sử hội thoại")]
+    S3[("STATE<br/>quota token")]
+  end
+  OUT["OUTPUT<br/>câu trả lời · log · số token"]
+  IN --> P1 --> P2 --> P3
+  S1 -. đọc .-> P2
+  S2 -. đọc .-> P3
+  P3 -- "gọi qua mạng" --> LLM
+  LLM -- "câu trả lời thô" --> P4
+  P4 --> OUT
+  P4 -. ghi .-> S2
+  P4 -. trừ quota .-> S3
+  S3 -. chặn nếu hết .-> P1
+  OUT -. "FEEDBACK: người dùng đánh giá → team sửa prompt" .-> P3
+      </pre>
+      <figcaption>Tính năng chatbot được mô tả bằng các khái niệm của tư duy hệ thống. Nét liền là luồng xử lý chính. Nét đứt là đọc/ghi state và các vòng phản hồi.</figcaption>
+    </figure>
+    <p><b>Cách đọc sơ đồ.</b> Input không chỉ là câu hỏi: danh tính và tenant đi vào ngay bước đầu tiên và quyết định những tài liệu nào được phép tìm. Bốn bước xử lý nằm trong ranh giới hệ thống, nhưng bước quan trọng nhất là sinh câu trả lời
+      lại nằm <em>ngoài</em> ranh giới, ở nhà cung cấp LLM. Đó là phụ thuộc runtime mà EAP không kiểm soát được.</p>
+    <p>Ba kho state làm cho hệ thống không còn là một hàm thuần túy. Cùng câu hỏi đó, hỏi hôm qua và hôm nay có thể ra hai câu trả lời khác nhau, vì tài liệu đã được cập nhật, lịch sử hội thoại đã dài thêm, hoặc quota đã hết.
+      Hai vòng phản hồi xuất hiện: vòng ngắn (câu trả lời được ghi vào lịch sử, trở thành ngữ cảnh của lượt hỏi sau) và vòng dài (đánh giá của người dùng khiến team sửa prompt).
+      Vòng “trừ quota → chặn nếu hết” là một vòng <em>cân bằng</em> giúp chặn chi phí vượt kiểm soát.</p>
+    <p><b>Câu hỏi để tự kiểm tra:</b> nếu nhà cung cấp LLM trả lời chậm 30 giây thì những kho state nào bị ảnh hưởng? Gợi ý: nếu quota bị trừ <em>trước</em> khi gọi LLM mà lời gọi thất bại, thì người dùng bị trừ quota cho một câu trả lời không bao giờ nhận được.
+      Một quyết định về <em>thứ tự</em> các bước là một quyết định về tính đúng của state.</p>
+
+    <h3>4.2 Bốn cấp độ lồng nhau</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  subgraph SYSTEM["SYSTEM — EAP và môi trường"]
+    direction TB
+    subgraph APP["APPLICATION — process API Node.js"]
+      direction LR
+      subgraph COMP1["COMPONENT — module Chat"]
+        C1["CODE<br/>buildPrompt()"]
+        C2["CODE<br/>streamAnswer()"]
+      end
+      subgraph COMP2["COMPONENT — module Knowledge"]
+        C3["CODE<br/>searchChunks()"]
+      end
+    end
+    WEB["APPLICATION<br/>Vue SPA"]
+    DB[("PostgreSQL")]
+    EXT["LLM provider"]
+  end
+  WEB -- "HTTP" --> APP
+  C3 --> DB
+  C2 --> EXT
+      </pre>
+      <figcaption>Mỗi cấp chứa các cấp bên dưới. Vấn đề ở cấp nào thì phải chẩn đoán bằng công cụ của cấp đó, nhưng nguyên nhân có thể nằm ở bất kỳ cấp nào.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Hàm <code>searchChunks()</code> là cấp Code. Module Knowledge chứa nó, cùng interface mà module Chat dùng, là cấp Component. Process API Node.js là cấp Application: nó có bộ nhớ, event loop và cấu hình riêng,
+      và nó chết hay sống như một khối. Toàn bộ khung ngoài là cấp System: hai ứng dụng, một database, một dịch vụ bên ngoài và mạng nối giữa chúng.</p>
+    <p>Hãy để ý các mũi tên đi xuyên qua ranh giới cấp. Mũi tên từ <code>streamAnswer()</code> (Code) tới LLM provider (System) cho thấy một dòng code có thể mang theo toàn bộ rủi ro của một phụ thuộc bên ngoài.
+      Đó là lý do một lời gọi mạng trong code cần được viết với ý thức ở cấp hệ thống: có timeout không, có retry không, lỗi thì trả gì cho người dùng.</p>
+
+    <h3>4.3 Đồ thị phụ thuộc của EAP v0.1: SPOF và đường lan của sự cố</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  U["Người dùng"] --> WEB["Vue SPA<br/>(trình duyệt)"]
+  WEB --> API["API server<br/>1 instance"]
+  API --> DB[("PostgreSQL<br/>1 instance")]
+  API --> DISK[("Ổ đĩa server<br/>lưu file upload")]
+  API --> LLM["LLM provider<br/>duy nhất"]
+  API --> SMTP["Dịch vụ email"]
+  subgraph POOL["Tài nguyên dùng chung trong process API"]
+    CP["Connection pool"]
+    MEM["Bộ nhớ và event loop"]
+  end
+  API --- POOL
+  LOGIN["Luồng đăng nhập"] -.-> API
+  CHAT["Luồng chat"] -.-> API
+  classDef spof fill:#fde2e1,stroke:#c0362c,stroke-width:2px,color:#1d2026
+  classDef shared fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  class API,DB,LLM,DISK spof
+  class CP,MEM shared
+      </pre>
+      <figcaption>Màu đỏ: điểm lỗi đơn lẻ. Màu vàng: tài nguyên dùng chung, nơi sự cố của một luồng có thể lan sang luồng khác. Nét đứt: các luồng nghiệp vụ dùng chung process API.</figcaption>
+    </figure>
+    <p><b>Đọc SPOF.</b> API server, PostgreSQL, ổ đĩa của server và LLM provider đều chỉ có một. Bất kỳ cái nào hỏng thì ít nhất một chức năng chính dừng lại. Dịch vụ email không tô đỏ vì khi nó hỏng, chức năng cốt lõi (hỏi đáp) vẫn chạy.
+      Cách phân loại này cho thấy <b>SPOF được xác định theo chức năng</b>, không chỉ theo số lượng bản sao.</p>
+    <p><b>Đọc đường lan.</b> Luồng đăng nhập không phụ thuộc trực tiếp vào LLM, nhưng hai luồng dùng chung process API cùng connection pool, bộ nhớ và event loop của nó. Khi LLM chậm, các request chat chiếm tài nguyên dùng chung lâu hơn,
+      và luồng đăng nhập bị ảnh hưởng gián tiếp. Đây là lỗi dây chuyền qua <em>tài nguyên dùng chung</em>, cơ chế phổ biến nhất trong thực tế. Lời giải (timeout, bulkhead, xử lý bất đồng bộ, circuit breaker) sẽ được xây dần ở Phần IV và V.</p>
+
+    <h3>4.4 Lộ trình tiến hóa của EAP qua giáo trình</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  V1["v0.1 · Phần I<br/>Client-Server<br/>1 server"] --> V2["v0.2 · Phần II<br/>Database đa tenant<br/>+ cache"]
+  V2 --> V3["v0.3 · Phần III<br/>Modular Monolith<br/>8 module"]
+  V3 --> V4["v0.4 · Phần IV<br/>Mở rộng quy mô<br/>LB · queue · CDN"]
+  V4 --> V5["v0.5 · Phần V<br/>Tách service có lý do<br/>outbox · saga"]
+  V5 --> V6["v0.6 · Phần VI<br/>Production<br/>SLO · bảo mật · DR"]
+  V6 --> V7["v0.7 · Phần VII<br/>Tài liệu và quyết định<br/>C4 · ADR"]
+  V7 --> V10["v1.0 · Phần VIII<br/>AI Platform<br/>RAG · Agent · MCP"]
+      </pre>
+      <figcaption>Mỗi phiên bản là phản ứng có lý do trước một yêu cầu hoặc một vấn đề mới, không phải một bản thiết kế “đúng” có sẵn từ đầu.</figcaption>
+    </figure>
+    <p>Lộ trình này có chủ đích: EAP <em>không</em> bắt đầu bằng microservices hay Kubernetes. Mỗi thành phần chỉ được thêm vào khi có một vấn đề cụ thể mà thành phần đó giải quyết được, và cái giá của nó được ghi lại.
+      Đây cũng là cách bạn nên tiếp cận hệ thống thật: kiến trúc tốt là kiến trúc <em>vừa đủ cho hiện tại và không chặn đường cho tương lai gần</em>.</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — Giới thiệu Enterprise AI Platform</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> EAP là một sản phẩm SaaS dành cho doanh nghiệp vừa và lớn. Mỗi doanh nghiệp (gọi là <b>tenant</b>) có một không gian riêng gồm kho tri thức, người dùng, quyền hạn và cấu hình.
+        Nhân viên hỏi đáp trên tài liệu nội bộ của công ty mình. Admin của tenant quản lý tài liệu, phân quyền và gói dịch vụ. Một AI Agent có thể thao tác với hệ thống của doanh nghiệp, ví dụ tạo ticket hỗ trợ.</p>
+      <p><b>Mục tiêu năm đầu:</b> khoảng 500 tenant, 50.000 người dùng. <b>Đội kỹ thuật:</b> 6 người (2 frontend, 3 backend/full-stack, 1 DevOps kiêm vận hành).
+        <b>Ràng buộc:</b> dữ liệu giữa các tenant phải cách ly tuyệt đối; chi phí LLM là chi phí biến đổi lớn nhất; một số khách hàng yêu cầu đăng nhập SSO và lưu dữ liệu trong một khu vực địa lý nhất định.</p>
+    </aside>
+    <p>EAP gồm 13 khối chức năng. Bảng dưới cho biết mỗi khối được đào sâu ở phần nào của giáo trình:</p>
+    <table>
+      <thead><tr><th style="width:24%">Khối chức năng</th><th>Trách nhiệm</th><th style="width:16%">Đào sâu ở</th></tr></thead>
+      <tbody>
+        <tr><td>User Management</td><td>Hồ sơ người dùng, mời, vô hiệu hóa tài khoản</td><td>II, III</td></tr>
+        <tr><td>Authentication &amp; Authorization</td><td>Đăng nhập, SSO, vai trò, quyền theo tài nguyên</td><td>I, VI</td></tr>
+        <tr><td>Organization &amp; Tenant Management</td><td>Tạo tenant, gói dịch vụ, quota, cách ly dữ liệu</td><td>II, V</td></tr>
+        <tr><td>Knowledge Base</td><td>Các kho tri thức, quyền truy cập theo kho</td><td>II, III, VIII</td></tr>
+        <tr><td>Document Management</td><td>Upload, phiên bản, lưu trữ file, trích xuất nội dung</td><td>II, IV</td></tr>
+        <tr><td>AI Chatbot</td><td>Hội thoại, streaming câu trả lời, lịch sử</td><td>IV, VIII</td></tr>
+        <tr><td>RAG System</td><td>Chunking, embedding, truy xuất, trích dẫn</td><td>VIII</td></tr>
+        <tr><td>AI Agent</td><td>Thực hiện nhiệm vụ nhiều bước bằng tool</td><td>VIII</td></tr>
+        <tr><td>Tool Integration</td><td>Kết nối hệ thống của tenant (ticket, HR) qua API và MCP</td><td>III, VIII</td></tr>
+        <tr><td>Notification</td><td>Email và thông báo trong ứng dụng</td><td>IV, V</td></tr>
+        <tr><td>Analytics</td><td>Thống kê sử dụng, chi phí, chất lượng câu trả lời</td><td>II, IV</td></tr>
+        <tr><td>Admin Dashboard</td><td>Giao diện quản trị cho admin tenant và đội vận hành</td><td>I, VI</td></tr>
+        <tr><td>Logging &amp; Monitoring</td><td>Log, metric, trace, cảnh báo</td><td>V, VI, VIII</td></tr>
+      </tbody>
+    </table>
+    <p><b>Phiên bản xuất phát (v0.1, Phần I):</b> Vue SPA, một backend Node.js/TypeScript và một PostgreSQL trên cùng một máy chủ. Đăng nhập bằng session. File upload lưu trên ổ đĩa máy chủ.
+      Chat gọi trực tiếp một LLM API. Đây là phiên bản được dựng cố ý <em>đơn giản</em>: đủ để học các khái niệm nền, và đủ “đúng kiểu thực tế” để những vấn đề của nó xuất hiện tự nhiên ở các phần sau.</p>
+
+    <h3>Ví dụ 2 — Chẩn đoán qua bốn cấp: “chatbot trả lời theo chính sách cũ”</h3>
+    <p><b>Vấn đề.</b> Admin của một tenant cập nhật file “Chính sách nghỉ phép 2027.pdf” lúc 9 giờ sáng. Lúc 9 giờ 05, nhân viên hỏi chatbot và nhận câu trả lời theo chính sách 2026. Lúc 10 giờ, hỏi lại thì đúng. Developer trực ca nghĩ đây là “lỗi prompt”.</p>
+    <p><b>Phân tích qua bốn cấp:</b></p>
+    <ul>
+      <li><b>Code:</b> prompt template có sai không? Hỏi lại lúc 10 giờ thì đúng với cùng prompt, nên khả năng thấp.</li>
+      <li><b>Component:</b> module Knowledge có trả về đoạn trích của phiên bản cũ không? Có thể có, nếu chỉ mục tìm kiếm chưa được cập nhật.</li>
+      <li><b>Application:</b> process API có cache kết quả tìm kiếm trong bộ nhớ với thời gian sống 30 phút không? Nếu có, kết quả cũ được trả lại cho tới khi cache hết hạn.</li>
+      <li><b>System:</b> xử lý tài liệu mới (trích text, chia đoạn, tạo embedding) có chạy bất đồng bộ và mất vài phút không? Nếu có, có một khoảng thời gian mà file mới đã lưu nhưng chỉ mục vẫn là bản cũ. Đây là nhất quán cuối cùng (Chương 5.7).</li>
+    </ul>
+    <p><b>Giải pháp và lý do.</b> Giả sử nguyên nhân là kết hợp của cache và xử lý bất đồng bộ. Sửa prompt (cấp Code) sẽ không giải quyết được gì. Các hướng sửa đúng cấp:
+      (1) xóa cache liên quan khi có phiên bản tài liệu mới (Component/Application);
+      (2) hiển thị trạng thái “đang xử lý” cho tài liệu vừa cập nhật để admin biết khi nào phiên bản mới có hiệu lực (System, thiết kế trải nghiệm cho nhất quán cuối cùng).
+      <b>Đánh đổi:</b> xóa cache theo sự kiện làm code phức tạp hơn một chút. Hiển thị trạng thái xử lý buộc phải lưu thêm state (trạng thái từng phiên bản), nhưng biến một lỗi “bí ẩn” thành hành vi có thể giải thích được.</p>
+
+    <h3>Ví dụ 3 — E-commerce: flash sale và điểm nghẽn bị chuyển chỗ</h3>
+    <p><b>Bối cảnh.</b> Một trang thương mại điện tử mở bán 1.000 chiếc điện thoại giá rẻ lúc 12 giờ trưa. Team đã tăng số web server lên gấp 5 lần.</p>
+    <p><b>Vấn đề.</b> Lúc 12 giờ, trang vẫn sập. Lý do: mọi request đặt hàng đều cập nhật <em>cùng một dòng</em> tồn kho trong database. Database phải khóa dòng đó, nên các cập nhật xếp hàng tuần tự.
+      Điểm nghẽn là <em>một dòng dữ liệu</em>, không phải web server. Các web server chờ database, giữ kết nối, hết connection pool, và trang chủ (không liên quan tới tồn kho) cũng không tải được: một lỗi dây chuyền qua tài nguyên dùng chung.</p>
+    <p><b>Giải pháp và lý do.</b> Tách việc “giữ chỗ” ra khỏi database chính, ví dụ trừ tồn kho trong một bộ đếm nhanh rồi đối soát sau. Đưa đơn hàng vào hàng đợi để xử lý tuần tự với tốc độ database chịu được.
+      Tách luồng trang chủ khỏi luồng đặt hàng để giới hạn blast radius.
+      <b>Đánh đổi:</b> người dùng nhận “đơn đang được xử lý” thay vì xác nhận ngay; hệ thống phải xử lý trường hợp bộ đếm và database lệch nhau. Các kỹ thuật này được học ở Chương 2.9, 4.12 và 5.7.</p>
+
+    <h3>Ví dụ 4 — Floor Map kiosk: ranh giới hệ thống và độ phức tạp cốt lõi</h3>
+    <p><b>Bối cảnh.</b> Một trung tâm thương mại lắp 40 kiosk màn hình cảm ứng hiển thị bản đồ các tầng và chỉ đường tới cửa hàng. Dữ liệu bản đồ do ban quản lý tòa nhà cập nhật khi cửa hàng thay đổi.</p>
+    <p><b>Phân tích hệ thống.</b> <em>Ranh giới:</em> phần mềm kiosk, server quản lý nội dung và công cụ cập nhật bản đồ nằm trong ranh giới. Mạng Wi-Fi của tòa nhà, nguồn điện và dữ liệu do ban quản lý nhập nằm ngoài ranh giới, trong môi trường.
+      <em>Độ phức tạp cốt lõi:</em> tìm đường qua nhiều tầng, lối đi cho người dùng xe lăn (chỉ qua thang máy, không qua thang cuốn), nhiều ngôn ngữ, cửa hàng đóng cửa theo giờ. Không công cụ nào làm những điều này biến mất.
+      <em>Độ phức tạp ngẫu nhiên:</em> nếu mỗi kiosk được cấu hình vị trí bằng tay trong code thì mỗi lần dời kiosk phải build lại phần mềm.</p>
+    <p><b>Quyết định và lý do.</b> Vì mạng của tòa nhà nằm ngoài quyền kiểm soát, kiosk nên lưu một bản bản đồ cục bộ và tiếp tục hoạt động khi mất kết nối, đổi lại có thể hiển thị dữ liệu cũ vài phút.
+      Đây là đánh đổi giữa tính sẵn sàng và tính nhất quán, chủ đề sẽ gặp lại ở Chương 5.5.</p>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Phần này đánh giá việc <b>áp dụng kỷ luật kỹ thuật phần mềm và tư duy hệ thống</b> (so với cách làm “code cho chạy rồi tính sau”).</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Chi phí thay đổi về sau thấp hơn và dễ dự đoán hơn.</li>
+          <li>Ít sự cố hơn, và khi có sự cố thì tìm ra nguyên nhân nhanh hơn, nhờ biết vấn đề thuộc cấp nào.</li>
+          <li>Có ngôn ngữ chung để thảo luận (điểm nghẽn, SPOF, đánh đổi) thay vì tranh luận cảm tính.</li>
+          <li>Rủi ro được nhìn thấy sớm, khi còn rẻ để xử lý.</li>
+          <li>Người mới tham gia nhanh hơn nhờ cấu trúc rõ và quyết định được ghi lại.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Tốn thời gian ở giai đoạn đầu: phân tích, viết test, thiết kế ranh giới.</li>
+          <li>Dễ trượt sang over-engineering: thiết kế cho quy mô không bao giờ tới.</li>
+          <li>Có nguy cơ “phân tích tê liệt” (analysis paralysis): mãi thảo luận mà không ra quyết định.</li>
+          <li>Lợi ích chủ yếu đến muộn, nên khó thuyết phục người chỉ nhìn ngắn hạn.</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>Không loại bỏ được độ phức tạp cốt lõi. Không thay thế được hiểu biết nghiệp vụ. Không đảm bảo thành công nếu bài toán kinh doanh sai.</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Tỉ lệ với mức độ áp dụng: từ vài giờ (quy ước, test cơ bản) tới nhiều tuần (đánh giá kiến trúc chính thức). Nên tỉ lệ thuận với rủi ro.</td></tr>
+        <tr><td>Độ phức tạp</td><td>Thêm khái niệm và công cụ cho team. Nếu áp dụng quá mức, chính kỷ luật trở thành độ phức tạp ngẫu nhiên.</td></tr>
+        <tr><td>Khả năng mở rộng</td><td>Tư duy hệ thống giúp nhìn ra điểm nghẽn trước khi tải tới, nhưng mở rộng quy mô thật vẫn cần thiết kế cụ thể (Phần IV).</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Đây là nơi lợi ích lớn nhất: hệ thống sống lâu được chủ yếu nhờ chi phí thay đổi được giữ thấp.</td></tr>
+        <tr><td>Không nên áp dụng nặng khi</td><td>Script dùng một lần; prototype để kiểm chứng ý tưởng (spike) mà <em>chắc chắn</em> sẽ bị bỏ; demo hackathon. Rủi ro thật là prototype “tạm thời” bị đưa thẳng lên production. Khi điều đó xảy ra, hãy coi nó là code mới cần được kỹ thuật hóa.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 Làm nhanh hay trừu tượng hóa sớm?</h3>
+    <p>Tình huống: EAP v0.1 cần gọi LLM. Phương án A gọi thẳng SDK của một nhà cung cấp ngay trong code xử lý chat. Phương án B tạo một interface <code>LLMClient</code> và một adapter cho nhà cung cấp đó, để sau này thay được nhà cung cấp.</p>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>A · Gọi trực tiếp</th><th>B · Interface + adapter</th></tr></thead>
+      <tbody>
+        <tr><td>Thời gian có tính năng</td><td>Nhanh nhất</td><td>Chậm hơn một chút (vài giờ)</td></tr>
+        <tr><td>Chi phí đổi nhà cung cấp về sau</td><td>Cao: phải sửa mọi nơi gọi SDK</td><td>Thấp: viết thêm một adapter</td></tr>
+        <tr><td>Rủi ro abstraction sai</td><td>Không có</td><td>Có: interface có thể phản ánh quá sát nhà cung cấp đầu tiên, khi đổi vẫn phải sửa (leaky abstraction, Chương 3.7)</td></tr>
+        <tr><td>Khả năng kiểm thử</td><td>Khó giả lập LLM trong test</td><td>Dễ thay adapter bằng bản giả</td></tr>
+        <tr><td>Tải nhận thức cho người đọc code</td><td>Thấp</td><td>Thêm một lớp phải hiểu</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="context">
+      <p><b>Chọn A</b> khi đang làm spike để kiểm chứng ý tưởng, chỉ có một chỗ gọi, và chưa chắc tính năng có tồn tại lâu. <b>Chọn B</b> khi đã biết lời gọi sẽ xuất hiện ở nhiều nơi, khi cần test tự động
+        không phụ thuộc mạng, hoặc khi phụ thuộc vào nhà cung cấp là một rủi ro kinh doanh đã nhận diện được. Với EAP thì đúng là như vậy: chi phí và độ tin cậy của LLM là ràng buộc chính. Chương 3.12 và 8.17 sẽ phát triển phương án B thành Port/Adapter rồi thành Model Gateway.</p>
+    </aside>
+
+    <h3>7.2 Sửa ở triệu chứng hay sửa ở nguyên nhân gốc?</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Sửa triệu chứng (ví dụ: tăng timeout)</th><th>Sửa nguyên nhân gốc (ví dụ: thêm index, đổi luồng xử lý)</th></tr></thead>
+      <tbody>
+        <tr><td>Thời gian khắc phục</td><td>Vài phút</td><td>Vài giờ tới vài tuần</td></tr>
+        <tr><td>Rủi ro khi triển khai</td><td>Thấp</td><td>Có thể cao (thay đổi lớn hơn)</td></tr>
+        <tr><td>Hiệu quả lâu dài</td><td>Thấp, lỗi tái diễn hoặc chuyển chỗ</td><td>Cao</td></tr>
+        <tr><td>Độ phức tạp ngẫu nhiên tích lũy</td><td>Tăng</td><td>Giảm hoặc giữ nguyên</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="practice">
+      <p>Trong sự cố đang diễn ra, <b>sửa triệu chứng để cầm máu trước là đúng</b>, vì khôi phục dịch vụ là ưu tiên số một. Sau đó phải có bước tìm nguyên nhân gốc và sửa triệt để. Quy trình postmortem (Chương 4.19) tồn tại để bước thứ hai không bị quên.
+        Sai lầm không nằm ở việc sửa triệu chứng, mà ở việc dừng lại sau khi sửa triệu chứng.</p>
+    </aside>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: Tối ưu cục bộ</h3>
+    <p><b>Biểu hiện:</b> dành một tuần làm hàm sinh prompt nhanh hơn 20 ms trong khi mỗi lời gọi LLM mất 3 giây. <b>Vì sao sai:</b> tối ưu thành phần không phải điểm nghẽn không cải thiện được hệ thống.
+      <b>Hậu quả:</b> tốn công, thêm độ phức tạp, người dùng không cảm nhận được gì. <b>Cách tránh:</b> đo toàn luồng trước, xác định điểm nghẽn, rồi mới tối ưu (Chương 4.20, 6.2).</p>
+
+    <h3>Sai lầm 2: Xem tính năng như một hàm thuần, bỏ qua state và thời gian</h3>
+    <p><b>Biểu hiện:</b> test với dữ liệu sạch thì đúng, production thì “thỉnh thoảng” sai. <b>Vì sao sai:</b> trong production, kết quả phụ thuộc vào state (cache, dữ liệu cũ, lịch sử) và thứ tự các sự kiện.
+      <b>Hậu quả:</b> lỗi không tái hiện được, mất nhiều ngày để điều tra. <b>Cách tránh:</b> với mỗi tính năng, liệt kê rõ state mà nó đọc và ghi, và hỏi “nếu state này cũ hoặc đang bị thay đổi đồng thời thì sao?”.</p>
+
+    <h3>Sai lầm 3: Over-engineering “vì sau này sẽ scale”</h3>
+    <p><b>Biểu hiện:</b> dự án mới có 0 người dùng nhưng đã có 12 service, message broker và Kubernetes. <b>Vì sao sai:</b> mỗi thành phần thêm vào là độ phức tạp ngẫu nhiên phải trả <em>ngay</em>, để đổi lấy lợi ích chỉ <em>có thể</em> đến.
+      <b>Hậu quả:</b> chậm ra sản phẩm, đội nhỏ phải vận hành hệ thống lớn, và thường thiết kế cho sai loại quy mô. <b>Cách tránh:</b> thiết kế cho quy mô có cơ sở ước lượng (Chương 4.4), nhưng giữ ranh giới module rõ để có thể tách sau (Chương 3.10).</p>
+
+    <h3>Sai lầm 4: Bỏ qua phụ thuộc ẩn</h3>
+    <p><b>Biểu hiện:</b> sơ đồ kiến trúc chỉ vẽ các lời gọi API, không vẽ database dùng chung, tài nguyên dùng chung trong process hay thứ tự deploy. <b>Vì sao sai:</b> lỗi dây chuyền thường đi qua đúng những phụ thuộc không được vẽ.
+      <b>Hậu quả:</b> một thay đổi “an toàn” làm hỏng một chức năng không ai ngờ tới. <b>Cách tránh:</b> khi phân tích, liệt kê đủ sáu loại phụ thuộc ở mục 3.5.</p>
+
+    <h3>Sai lầm 5: Chấp nhận code do AI sinh ra như sản phẩm hoàn chỉnh</h3>
+    <p><b>Biểu hiện:</b> mỗi lần cần một tính năng thì nhờ AI viết, chạy được là merge. <b>Vì sao sai:</b> AI tối ưu cho “chạy được trong ngữ cảnh được cung cấp”. Nó không biết quy ước của codebase, những đánh đổi đã chọn, hay các phụ thuộc ẩn.
+      <b>Hậu quả:</b> độ phức tạp ngẫu nhiên tăng nhanh (nhiều cách làm cho cùng một việc), các lỗ hổng ở ranh giới tenant hay quyền truy cập lọt qua. <b>Cách tránh:</b> review code do AI viết với cùng tiêu chuẩn như code của người, đặc biệt ở ranh giới hệ thống. Chương 7.20 dành riêng cho việc đánh giá đề xuất của AI.</p>
+
+    <h3>Sai lầm 6: Đánh đồng chức danh với năng lực</h3>
+    <p><b>Biểu hiện:</b> nghĩ rằng phải được bổ nhiệm “architect” mới cần tư duy kiến trúc. <b>Vì sao sai:</b> mọi developer đều đưa ra quyết định có ý nghĩa kiến trúc hằng ngày (đặt logic ở đâu, gọi dịch vụ ngoài thế nào), dù có ý thức hay không.
+      <b>Hậu quả:</b> những quyết định quan trọng được đưa ra một cách ngầm định. <b>Cách tránh:</b> tập gọi tên các quyết định và đánh đổi của mình ngay từ bây giờ.</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Câu “kỹ thuật phần mềm là lập trình được tích phân theo thời gian” nghĩa là gì? Nêu hai hệ quả cụ thể của yếu tố thời gian lên cách viết code.</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân loại các mục sau thành độ phức tạp cốt lõi hoặc ngẫu nhiên, và giải thích ngắn: (a) người dùng chỉ được thấy tài liệu của kho tri thức mình có quyền; (b) logic retry được viết lại ở 7 chỗ; (c) phải hỗ trợ SSO theo chuẩn của từng doanh nghiệp; (d) hai bảng lưu cùng email người dùng; (e) tài liệu có thể là tiếng Việt, Nhật hoặc Anh; (f) mỗi module tự định nghĩa định dạng ngày giờ riêng.</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Điểm nghẽn và điểm lỗi đơn lẻ khác nhau thế nào? Cho một ví dụ về thành phần là SPOF nhưng không phải điểm nghẽn, và một ví dụ ngược lại.</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao tối ưu một thành phần không phải điểm nghẽn không làm tăng thông lượng của hệ thống? Trong trường hợp nào việc tối ưu đó vẫn có giá trị?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao hiệu năng và bảo mật được gọi là “thuộc tính nổi lên”? Điều này ảnh hưởng thế nào tới cách kiểm thử?</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Sáng thứ Hai, người dùng EAP không đăng nhập được, trong khi trang trạng thái của nhà cung cấp LLM báo dịch vụ của họ đang chậm. Luồng đăng nhập không gọi LLM. Hãy giải thích một chuỗi nhân quả hợp lý, và chỉ ra vấn đề thuộc cấp nào.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Một lỗi chỉ xuất hiện trên production, khoảng 1 lần trong 500 request, không tái hiện được trên máy dev. Bạn sẽ nghi ngờ những cấp nào trước, và những yếu tố cụ thể nào cần kiểm tra?</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Một thành viên đề xuất: “Codebase EAP quá phức tạp, hãy viết lại bằng framework mới, như vậy sẽ hết phức tạp.” Đánh giá đề xuất này bằng khái niệm độ phức tạp cốt lõi và ngẫu nhiên. Bạn sẽ đề nghị làm gì thay thế?</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p>Câu này nói rằng kỹ thuật phần mềm là tổng của mọi hoạt động lập trình trên toàn bộ vòng đời của hệ thống, không chỉ một lần viết code. Code không chỉ cần đúng tại một thời điểm, mà cần <em>tiếp tục thay đổi được một cách an toàn</em> suốt thời gian nó còn được dùng.</p>
+        <p>Hệ quả cụ thể (nêu được hai trong số này là đạt): (1) phải có test tự động để thay đổi sau này không làm hỏng hành vi cũ; (2) phải cập nhật dependency định kỳ vì lỗ hổng bảo mật sẽ xuất hiện;
+          (3) phải cẩn thận với các hành vi quan sát được nhưng không cam kết (Hyrum's Law), vì người dùng sẽ phụ thuộc vào chúng; (4) phải ghi lại lý do của quyết định, vì người sửa code sau này có thể không phải người viết.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <p>(a) <b>Cốt lõi</b>: đây là yêu cầu của bài toán (bảo mật đa tenant), công cụ nào cũng phải giải quyết. (b) <b>Ngẫu nhiên</b>: do cách xây dựng, có thể gom về một chỗ.
+          (c) <b>Cốt lõi</b>: đây là “conformity” theo Brooks, tức phải thích nghi với chuẩn do người khác đặt ra. (d) <b>Ngẫu nhiên</b>: một quyết định thiết kế dữ liệu tạo ra hai nguồn sự thật.
+          (e) <b>Cốt lõi</b>: yêu cầu của khách hàng. (f) <b>Ngẫu nhiên</b>: thiếu quy ước chung.</p>
+        <p>Lưu ý: ranh giới không phải lúc nào cũng tuyệt đối. Ví dụ, (c) có thể được <em>giảm phạm vi</em> bằng quyết định nghiệp vụ (“phiên bản đầu chỉ hỗ trợ chuẩn OIDC”), nhưng đó là thay đổi bài toán, không phải đơn giản hóa kỹ thuật.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <p>Điểm nghẽn là thành phần có <em>năng lực thấp nhất</em> trên một luồng, nên nó quyết định thông lượng. SPOF là thành phần mà khi <em>hỏng</em> thì chức năng dừng, vì không có gì thay thế. Một khái niệm nói về năng lực, khái niệm kia nói về khả năng chịu lỗi.</p>
+        <p>SPOF nhưng không phải điểm nghẽn: một dịch vụ cấp cấu hình rất nhẹ, xử lý dư sức mọi request, nhưng chỉ có một instance. Điểm nghẽn nhưng không phải SPOF: một cụm 3 worker xử lý tài liệu, mất một máy thì vẫn chạy, nhưng cả cụm không theo kịp lượng tài liệu upload nên hàng đợi dài ra.
+          Một thành phần cũng có thể vừa là cả hai, ví dụ database duy nhất của EAP v0.1.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p>Thông lượng của một chuỗi xử lý nối tiếp bị chặn bởi bước có năng lực thấp nhất. Nếu bước khác nhanh hơn, công việc chỉ tới điểm nghẽn sớm hơn rồi <em>chờ</em> ở đó. Tổng số việc hoàn thành mỗi giây không đổi.</p>
+        <p>Tối ưu vẫn có giá trị khi: (1) mục tiêu là <em>độ trễ</em> của từng request chứ không phải thông lượng, vì mỗi bước nhanh hơn đều làm tổng thời gian ngắn lại khi hệ thống chưa quá tải; (2) mục tiêu là <em>chi phí</em>,
+          vì dùng ít CPU hơn thì tốn ít tiền hơn; (3) điểm nghẽn sắp được giải quyết và bước đang tối ưu sẽ trở thành điểm nghẽn tiếp theo.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p>Vì chúng sinh ra từ <em>tương tác</em> giữa các thành phần, không nằm trong một thành phần nào. Độ trễ là tổng thời gian qua nhiều thành phần cộng với thời gian chờ do cạnh tranh tài nguyên. Bảo mật phụ thuộc vào cách các thành phần nối với nhau (ranh giới tin cậy, ai được gọi ai), không chỉ vào việc từng thành phần có lỗi hay không.</p>
+        <p>Hệ quả: unit test không thể chứng minh các thuộc tính này. Cần kiểm thử ở cấp hệ thống: load test cho hiệu năng, test cách ly dữ liệu xuyên module cho bảo mật đa tenant, chaos test cho khả năng chịu lỗi, và quan sát trên production.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <p>Một chuỗi hợp lý: LLM provider chậm → các request chat giữ kết nối HTTP ra ngoài và giữ tài nguyên trong process API lâu hơn (bộ nhớ, connection pool database nếu transaction được mở trong lúc chờ LLM, số request đồng thời) →
+          tài nguyên dùng chung cạn → request đăng nhập phải xếp hàng chờ kết nối database hoặc chờ tài nguyên → timeout → người dùng không đăng nhập được.</p>
+        <p>Triệu chứng nằm ở cấp System (nhiều chức năng không liên quan cùng hỏng). Cơ chế lan nằm ở cấp Application (tài nguyên dùng chung trong một process). Một nguyên nhân có thể nằm ở cấp Code (gọi LLM không có timeout, hoặc giữ transaction trong lúc chờ LLM).
+          Đây là ví dụ điển hình của lỗi dây chuyền qua tài nguyên dùng chung. Hướng xử lý gồm timeout, tách tài nguyên (bulkhead) và không giữ transaction khi gọi mạng.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p>Lỗi không tái hiện được với một process và input cố định, chỉ xuất hiện với tần suất thấp, nên nghi ngờ trước tiên cấp <b>Application</b> và <b>System</b>. Cần kiểm tra:
+          (1) concurrency: hai request cùng sửa một dữ liệu (race condition, Chương 1.10, 2.9); (2) state khác nhau giữa các instance, ví dụ cache trong bộ nhớ của từng instance; (3) dữ liệu production có trường hợp biên mà dữ liệu test không có;
+          (4) thời gian: timeout, thứ tự sự kiện, múi giờ; (5) phụ thuộc bên ngoài thỉnh thoảng trả lỗi hoặc trả chậm.</p>
+        <p>Công cụ: log có correlation ID để ghép mọi bước của request lỗi, metric theo thời gian để xem lỗi có trùng với lúc tải cao không, và distributed tracing (Chương 6.13).</p>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p>Đề xuất này nhầm giữa hai loại độ phức tạp. Viết lại bằng framework mới chỉ có thể giảm độ phức tạp <em>ngẫu nhiên</em> gắn với framework cũ. Độ phức tạp <em>cốt lõi</em> (đa tenant, phân quyền, nhiều ngôn ngữ, phụ thuộc LLM) vẫn nguyên vẹn
+          và phải được hiện thực lại từ đầu. Hơn nữa, viết lại làm mất các kiến thức ngầm đã được mã hóa trong code cũ (các trường hợp biên đã sửa), và trong thời gian viết lại, hệ thống cũ vẫn phải được duy trì.</p>
+        <p>Đề nghị thay thế: (1) đo xem độ phức tạp tập trung ở đâu (module nào bị sửa nhiều và hay lỗi nhất); (2) phân loại những gì là ngẫu nhiên (trùng lặp, thiếu quy ước, ranh giới module mờ);
+          (3) tái cấu trúc dần những điểm nóng đó, có test bảo vệ (Chương 7.6, 7.18). Viết lại toàn bộ chỉ hợp lý trong một số điều kiện hẹp: nền tảng cũ không còn được hỗ trợ, hoặc mô hình nghiệp vụ đã thay đổi tận gốc.</p>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>Bạn vừa gia nhập đội EAP. Phiên bản v0.1 đang chạy với 20 tenant dùng thử. Trưởng nhóm muốn bạn phân tích luồng <b>“Admin upload tài liệu → hệ thống xử lý → nhân viên hỏi đáp được trên tài liệu đó”</b>
+        trước khi đội mở rộng lên 200 tenant. Hiện tại luồng hoạt động như sau: admin chọn file PDF trên giao diện Vue; API nhận file, lưu vào ổ đĩa server, ghi một bản ghi vào bảng <code>documents</code>,
+        trích xuất text, chia text thành đoạn, gọi API embedding của nhà cung cấp LLM cho từng đoạn, lưu các đoạn kèm vector vào PostgreSQL, rồi mới trả kết quả “thành công” cho admin. Toàn bộ diễn ra trong một request HTTP.</p>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Phân tích luồng trên bằng các khái niệm của chương: Input, Process, Output, State, Feedback, Data Flow, ranh giới.</li>
+        <li>Nhận diện phụ thuộc, điểm nghẽn tiềm năng, SPOF và ít nhất một đường lỗi dây chuyền.</li>
+        <li>Phân loại độ phức tạp và cấp độ của các vấn đề tiềm ẩn.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>Hạ tầng v0.1: một server (API và PostgreSQL trên cùng máy), một nhà cung cấp LLM, file lưu trên ổ đĩa server.</li>
+        <li>File PDF có thể lên tới 50 MB, khoảng 300 trang. Nhà cung cấp embedding giới hạn số request mỗi phút.</li>
+        <li>Chưa được đề xuất công nghệ cụ thể. Bài này chỉ yêu cầu phân tích, không yêu cầu thiết kế lại.</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li>Vẽ (trên giấy hoặc Mermaid) luồng xử lý theo kiểu sơ đồ 4.1: đánh dấu Input, các bước Process, Output, các kho State, ranh giới hệ thống và môi trường.</li>
+        <li>Liệt kê mọi <em>bản sao</em> của nội dung tài liệu trong luồng (dữ liệu nằm ở những dạng và vị trí nào).</li>
+        <li>Lập bảng phụ thuộc theo 6 loại ở mục 3.5. Mỗi loại ít nhất một mục nếu có.</li>
+        <li>Chỉ ra 2 điểm nghẽn tiềm năng khi số tenant tăng 10 lần, và các SPOF của luồng.</li>
+        <li>Mô tả 3 kịch bản lỗi. Với mỗi kịch bản, nêu cấp độ của nguyên nhân, triệu chứng người dùng thấy, và state có thể bị để lại ở trạng thái không nhất quán.</li>
+        <li>Nêu 2 ví dụ độ phức tạp cốt lõi và 2 ví dụ độ phức tạp ngẫu nhiên có thể có trong luồng này.</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2):</b> nhận diện đúng các thành phần hệ thống, có ít nhất 4 loại phụ thuộc, chỉ ra được SPOF.</li>
+        <li><b>Tốt (L3):</b> các kịch bản lỗi có chuỗi nhân quả rõ ràng, nêu được state không nhất quán cụ thể, phân biệt đúng cấp độ.</li>
+        <li><b>Xuất sắc (L4):</b> chỉ ra được phụ thuộc thời gian (temporal) của request upload và hệ quả của nó, nhận ra vòng phản hồi tăng cường tiềm ẩn, và đặt câu hỏi đúng cho trưởng nhóm về những điều chưa rõ.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>Bắt đầu bằng câu hỏi: “request upload giữ kết nối mở trong bao lâu, và trong lúc đó nó phụ thuộc vào những ai?”.</li>
+        <li>Khi liệt kê bản sao dữ liệu, hãy nghĩ theo dạng: file gốc, text, đoạn, vector, metadata.</li>
+        <li>Với kịch bản lỗi, hãy hỏi: “nếu luồng dừng giữa chừng ở bước N thì những gì đã được ghi lại, và những gì chưa?”.</li>
+        <li>Tìm vòng tăng cường ở chỗ có retry, hoặc ở chỗ người dùng có thể bấm lại khi thấy chậm.</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>1. Mô hình hệ thống.</b> <em>Input:</em> file PDF, danh tính admin, tenant, kho tri thức đích. <em>Process:</em> xác thực và phân quyền → nhận file → lưu file → tạo bản ghi <code>documents</code> → trích xuất text → chia đoạn → gọi embedding (N lần) → lưu đoạn và vector → trả kết quả.
+        <em>Output:</em> phản hồi “thành công” hoặc lỗi, tài liệu sẵn sàng cho tìm kiếm, log. <em>State:</em> ổ đĩa (file), bảng <code>documents</code>, bảng đoạn và vector, quota hoặc chi phí embedding đã tiêu.
+        <em>Ranh giới:</em> trình duyệt, API, PostgreSQL, ổ đĩa nằm trong ranh giới. Nhà cung cấp embedding và mạng Internet nằm trong môi trường.
+        <em>Feedback:</em> admin thấy chậm hoặc lỗi thì upload lại, nên input lặp lại. Nhân viên hỏi không ra kết quả thì báo admin, admin lại upload lại.</p>
+      <p><b>2. Các bản sao dữ liệu:</b> file trong bộ nhớ trình duyệt → file trong request (bộ nhớ hoặc file tạm của API) → file trên ổ đĩa → text trích xuất (bộ nhớ) → các đoạn (bộ nhớ, rồi trong DB) → vector (gửi ra nhà cung cấp, nhận về, lưu DB) → metadata trong <code>documents</code>.
+        Có ít nhất bốn dạng được lưu bền: file, metadata, đoạn, vector. Bốn dạng này có thể lệch nhau, ví dụ khi có file mà thiếu đoạn.</p>
+      <p><b>3. Bảng phụ thuộc:</b></p>
+      <table>
+        <thead><tr><th>Loại</th><th>Phụ thuộc</th></tr></thead>
+        <tbody>
+          <tr><td>Code</td><td>Thư viện trích xuất PDF; module Knowledge dùng module Document</td></tr>
+          <tr><td>Runtime</td><td>API embedding của nhà cung cấp; PostgreSQL; ổ đĩa</td></tr>
+          <tr><td>Dữ liệu</td><td>Bảng đoạn và vector được module Chat đọc khi trả lời; schema vector phụ thuộc vào model embedding đang dùng</td></tr>
+          <tr><td>Thời gian</td><td>Request upload chỉ trả lời khi mọi bước, kể cả N lời gọi embedding, đã xong. Mọi phụ thuộc runtime phải sẵn sàng cùng lúc trong suốt request</td></tr>
+          <tr><td>Vận hành</td><td>API và DB dùng chung CPU, RAM, ổ đĩa của một máy; dung lượng ổ đĩa</td></tr>
+          <tr><td>Con người</td><td>Chỉ người viết pipeline hiểu thư viện trích xuất PDF (cần hỏi trưởng nhóm)</td></tr>
+        </tbody>
+      </table>
+      <p><b>4. Điểm nghẽn và SPOF.</b> Điểm nghẽn tiềm năng: (a) giới hạn request mỗi phút của API embedding, vì file 300 trang cần hàng trăm lời gọi, nhiều tenant cùng upload sẽ chạm giới hạn; (b) CPU dùng cho trích xuất PDF trong process API, vì nó chặn event loop (Chương 1.10) và tranh tài nguyên với cả luồng chat;
+        (c) ổ đĩa của server dùng chung với database. SPOF: server duy nhất (đồng thời chứa cả API, DB và file), nhà cung cấp embedding duy nhất.</p>
+      <p><b>5. Ba kịch bản lỗi:</b></p>
+      <ul>
+        <li><b>Nhà cung cấp embedding trả lỗi giới hạn tốc độ ở đoạn thứ 150/300.</b> Cấp nguyên nhân: System (phụ thuộc ngoài). Triệu chứng: admin chờ lâu rồi nhận lỗi. State không nhất quán: file đã lưu, bản ghi <code>documents</code> đã tạo, 149 đoạn đã có vector, 151 đoạn chưa có.
+          Tài liệu “có mà như không”: tìm kiếm chỉ thấy nửa đầu. Admin upload lại thì có thể tạo bản ghi trùng.</li>
+        <li><b>Request upload vượt timeout của trình duyệt hoặc reverse proxy (ví dụ 60 giây) trong khi server vẫn đang xử lý.</b> Cấp: System (temporal coupling). Triệu chứng: admin thấy lỗi, nhưng server có thể vẫn xử lý xong. Admin bấm upload lại, tạo bản thứ hai.
+          Đây là vòng phản hồi tăng cường: chậm → lỗi → upload lại → tải tăng → càng chậm.</li>
+        <li><b>Thư viện trích xuất PDF tốn nhiều CPU với file scan lớn.</b> Cấp: Application (event loop bị chặn). Triệu chứng: <em>mọi</em> người dùng, kể cả người đang chat, thấy hệ thống treo vài chục giây. Đây là lỗi dây chuyền qua tài nguyên dùng chung. State: có thể không lỗi gì, nhưng trải nghiệm toàn hệ thống bị ảnh hưởng.</li>
+      </ul>
+      <p><b>6. Độ phức tạp.</b> Cốt lõi: tài liệu nhiều ngôn ngữ và nhiều định dạng (PDF có text, PDF scan, bảng biểu); tài liệu phải được tìm thấy đúng theo quyền của kho tri thức. Ngẫu nhiên: toàn bộ pipeline nằm trong một request HTTP (do quyết định thiết kế);
+        logic retry gọi embedding (nếu có) viết riêng, không dùng chung với luồng chat.</p>
+      <p><b>Câu hỏi nên đặt cho trưởng nhóm (mức L4):</b> “Khi upload thất bại giữa chừng, mong muốn của sản phẩm là gì: xóa sạch hay cho thử lại tiếp?”; “Admin có cần tài liệu dùng được <em>ngay</em> khi upload xong không, hay chấp nhận chờ vài phút?”; “Tenant lớn nhất dự kiến upload bao nhiêu tài liệu mỗi ngày?”.
+        Câu trả lời sẽ quyết định thiết kế ở Chương 4.13–4.14 (đưa xử lý ra background job, trạng thái xử lý cho từng tài liệu).</p>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li>Kỹ thuật phần mềm là lập trình cộng thêm <b>thời gian</b> (code phải thay đổi được an toàn), <b>quy mô</b> (nhiều người, nhiều dữ liệu, nhiều người dùng) và <b>đánh đổi</b> (mọi lựa chọn đều có giá).</li>
+      <li><b>Độ phức tạp cốt lõi</b> thuộc về bài toán và chỉ có thể được mô hình hóa tốt hoặc chuyển chỗ. <b>Độ phức tạp ngẫu nhiên</b> đến từ cách ta xây và cần được giữ thấp. Công cụ, kể cả AI, chủ yếu tác động tới loại thứ hai.</li>
+      <li><b>Tư duy hệ thống</b> nhìn mỗi tính năng qua Input, Process, Output, State, Feedback, Data Flow, ranh giới và môi trường. Các thuộc tính quan trọng như hiệu năng và bảo mật là <b>thuộc tính nổi lên</b>.</li>
+      <li>Mọi vấn đề thuộc một trong <b>bốn cấp độ</b>: Code, Component, Application, System. Triệu chứng và nguyên nhân thường ở hai cấp khác nhau.</li>
+      <li><b>Phụ thuộc</b> có sáu loại, trong đó loại ẩn nguy hiểm nhất. <b>Điểm nghẽn</b> quyết định thông lượng. <b>SPOF</b> quyết định khả năng chịu lỗi. <b>Lỗi dây chuyền</b> thường lan qua tài nguyên dùng chung.</li>
+      <li>Các vai trò từ Developer tới Architect khác nhau ở phạm vi quyết định và tầm nhìn thời gian. Bước chuyển quan trọng là chuyển từ “làm thế nào” sang “nên làm cái nào và trả giá gì”.</li>
+      <li>EAP là case study xuyên suốt. Phiên bản v0.1 được giữ đơn giản có chủ đích, để mỗi phần học tiếp theo giải quyết một nhóm vấn đề có thật của nó.</li>
+    </ul>
+    <p><b>Chương tiếp theo:</b> <a href="c02.html">1.2 Software Development Lifecycle</a>. Chương này cho thấy hệ thống phải sống và thay đổi theo thời gian. Chương 1.2 trả lời câu hỏi tiếp theo:
+      quá trình tạo ra và thay đổi hệ thống được tổ chức như thế nào, các quyết định kiến trúc nằm ở đâu trong quá trình đó, và vì sao mô hình quy trình quyết định <em>khi nào</em> bạn phát hiện mình đã sai.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>Frederick P. Brooks — “No Silver Bullet: Essence and Accident in Software Engineering”, 1986 (in lại trong ấn bản kỷ niệm 20 năm của <i>The Mythical Man-Month</i>, 1995). Nguồn của mục 3.2.</li>
+      <li>Frederick P. Brooks — <i>The Mythical Man-Month</i>, Addison-Wesley, 1975. Brooks's law, số kênh giao tiếp (mục 3.1).</li>
+      <li>Titus Winters, Tom Manshreck, Hyrum Wright (eds.) — <i>Software Engineering at Google</i>, O'Reilly, 2020, Chương 1 “What Is Software Engineering?”. “Lập trình được tích phân theo thời gian”, tính bền vững, Hyrum's Law.</li>
+      <li>IEEE Std 610.12-1990 — <i>IEEE Standard Glossary of Software Engineering Terminology</i>. Định nghĩa kỹ thuật phần mềm.</li>
+      <li>Donella H. Meadows — <i>Thinking in Systems: A Primer</i>, Chelsea Green, 2008. Định nghĩa hệ thống, vòng phản hồi tăng cường và cân bằng.</li>
+      <li>Eliyahu M. Goldratt, Jeff Cox — <i>The Goal</i>, North River Press, 1984. Theory of Constraints, điểm nghẽn.</li>
+      <li>Michael T. Nygard — <i>Release It!</i> (2nd ed.), Pragmatic Bookshelf, 2018. Các phần về Integration Points, Cascading Failures và Blocked Threads (mục 3.5, sơ đồ 4.3).</li>
+      <li>Peter Naur, Brian Randell (eds.) — <i>Software Engineering: Report on a conference sponsored by the NATO Science Committee</i>, Garmisch, 1968.</li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

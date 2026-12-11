@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.5 · Networking Fundamentals — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.5">
+<article id="content" class="doc">
+
+  <h1>Chương 1.5 · Networking Fundamentals</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Thời lượng ước tính: 4 giờ · Tiên quyết: <a href="c04.html">1.4 Client-Server Architecture</a></p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Giải thích được vì sao mạng được phân tầng, mô tả mô hình TCP/IP và OSI, và quá trình đóng gói dữ liệu qua các tầng. <span class="level-tag">L1</span></li>
+      <li>Đọc và tính được dải địa chỉ CIDR; phân biệt địa chỉ private, public, loopback; giải thích NAT và hệ quả của nó đối với kiến trúc. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Giải thích vai trò của port và socket, vì sao một server phục vụ được nhiều kết nối trên cùng một port, và ý nghĩa của việc bind vào <code>127.0.0.1</code> hay <code>0.0.0.0</code>. <span class="level-tag">L2</span></li>
+      <li>So sánh TCP và UDP, và giải thích hệ quả của việc TCP là một luồng byte. <span class="level-tag">L2</span></li>
+      <li>Phân biệt latency, bandwidth và throughput; ước lượng được thời gian truyền và chi phí của các round trip tuần tự. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Mô tả vai trò của firewall, forward proxy và reverse proxy, và những giới hạn mà mỗi chặng trung gian áp đặt lên request. <span class="level-tag">L2</span></li>
+      <li>Chẩn đoán được một lỗi kết nối theo từng tầng, và thiết kế được sơ đồ mạng tối thiểu cho một ứng dụng. <span class="level-tag">L3</span> <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Giữa trình duyệt và code của bạn có nhiều thành phần mà bạn không viết ra. Mỗi thành phần có giới hạn riêng, và có thể trả lỗi trước khi request kịp tới ứng dụng.</p>
+
+    <h3>Hai lỗi không nằm trong code</h3>
+    <p>Một admin của tenant thử nghiệm báo: upload file PDF 12 MB thì lỗi, file 800 KB thì được. Trình duyệt hiển thị lỗi <code>413 Request Entity Too Large</code>. Developer tìm chuỗi “413” trong code backend và không thấy. Biến <code>MAX_UPLOAD_MB</code> đặt là 50. Log của Node.js không có dòng nào về request này.</p>
+    <p>Sau hai giờ, đội tìm ra nguyên nhân: request không bao giờ tới Node.js. Nginx, reverse proxy đứng trước API, có giới hạn kích thước body mặc định là 1 MB, và đã từ chối request ngay từ đầu. Sửa cấu hình Nginx xong, file 12 MB upload được. Nhưng file 40 MB lại nhận <code>504 Gateway Timeout</code> sau đúng 60 giây.
+      Lần này, request đã tới Node.js. Luồng xử lý đồng bộ (đã phân tích ở bài tập của <a href="c01.html">Chương 1.1</a>) mất khoảng 90 giây cho file lớn. Nhưng Nginx chỉ chờ phản hồi từ upstream 60 giây theo mặc định, rồi trả lỗi cho trình duyệt, trong khi Node.js vẫn tiếp tục xử lý.</p>
+    <p>Cả hai lỗi đều không nằm trong code ứng dụng. Chúng nằm ở một chặng trên đường đi của request, một chặng mà developer không coi là một phần của “hệ thống”. Chương này giúp bạn nhìn thấy toàn bộ con đường đó, biết mỗi chặng làm gì, và biết tìm lỗi ở tầng nào.</p>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>Chương 1.4 coi mạng như một đường nối giữa client và server. Chương này mở đường nối đó ra ở mức đủ để thiết kế và chẩn đoán: địa chỉ, cổng, giao thức giao vận, độ trễ, và các thành phần trung gian. Chương 1.6 sẽ đi tiếp vào DNS, chi tiết của TCP, TLS và HTTP.
+      Chương 6.16 sẽ áp dụng các khái niệm này lên mạng của cloud (VPC, subnet, security group).</p>
+
+    <h3>Mức độ sâu của chương</h3>
+    <aside class="callout" data-kind="note">
+      <p>Chương này không nhằm đào tạo kỹ sư mạng. Mục tiêu là đủ hiểu để <b>ra quyết định kiến trúc</b> (đặt thành phần ở đâu, mở cổng nào, chấp nhận bao nhiêu chặng mạng) và <b>chẩn đoán sự cố</b> (lỗi này thuộc tầng nào, cần hỏi ai). Những chi tiết như cấu trúc header IP hay giao thức định tuyến giữa các nhà mạng nằm ngoài phạm vi.</p>
+    </aside>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 Vì sao mạng được phân tầng</h3>
+      <p>Gửi một request HTTP từ laptop ở Hà Nội tới một máy chủ ở Singapore đòi hỏi giải quyết nhiều bài toán rất khác nhau: biểu diễn bit thành tín hiệu điện hoặc sóng vô tuyến; chuyển dữ liệu giữa hai thiết bị kề nhau; tìm đường qua hàng chục mạng của nhiều tổ chức; đảm bảo dữ liệu đến đủ và đúng thứ tự dù đường truyền làm mất gói; và cuối cùng là để hai ứng dụng hiểu nhau.</p>
+      <p>Phân tầng tách các bài toán này ra. Mỗi tầng giải một bài toán, cung cấp dịch vụ cho tầng trên, và dùng dịch vụ của tầng dưới mà không cần biết tầng dưới làm thế nào. Đây chính là nguyên lý che giấu thông tin của Parnas ở <a href="c03.html">Chương 1.3</a>, áp dụng cho mạng.
+        Nhờ vậy, trình duyệt của bạn gửi HTTP qua Wi-Fi, cáp quang hay 4G mà không cần thay đổi gì. TCP cũng không cần biết gói tin đi qua bao nhiêu router.</p>
+      <aside class="callout" data-kind="term" data-term="Protocol" data-vi="Giao thức">
+        <p><strong>Giao thức (Protocol)</strong> — tập quy tắc mà hai bên tuân theo để giao tiếp ở một tầng: định dạng thông điệp, thứ tự trao đổi, và cách xử lý lỗi. Ví dụ: IP, TCP, UDP, HTTP.</p>
+      </aside>
+
+      <h4>Mô hình TCP/IP và mô hình OSI</h4>
+      <table>
+        <thead><tr><th>TCP/IP (RFC 1122)</th><th>OSI tương ứng</th><th>Bài toán giải quyết</th><th>Đơn vị dữ liệu</th><th>Ví dụ</th></tr></thead>
+        <tbody>
+          <tr><td>Ứng dụng (Application)</td><td>7 Application, 6 Presentation, 5 Session</td><td>Ý nghĩa của thông điệp giữa hai ứng dụng</td><td>Thông điệp</td><td>HTTP, giao thức của PostgreSQL, SMTP, DNS</td></tr>
+          <tr><td>Giao vận (Transport)</td><td>4 Transport</td><td>Chuyển dữ liệu giữa hai <em>process</em>; độ tin cậy, thứ tự (với TCP)</td><td>Segment (TCP), datagram (UDP)</td><td>TCP, UDP</td></tr>
+          <tr><td>Internet</td><td>3 Network</td><td>Đưa gói tin giữa hai <em>máy</em> bất kỳ, qua nhiều mạng</td><td>Packet</td><td>IPv4, IPv6</td></tr>
+          <tr><td>Liên kết (Link)</td><td>2 Data Link, 1 Physical</td><td>Truyền giữa hai thiết bị kề nhau trên một đường truyền</td><td>Frame</td><td>Ethernet, Wi-Fi</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="context">
+        <p>Mô hình OSI 7 tầng là mô hình <b>tham chiếu</b> do ISO chuẩn hóa. Internet thực tế được xây dựng theo bộ giao thức TCP/IP, được mô tả với 4 tầng trong RFC 1122. Nhiều giao thức thật không khớp gọn vào một tầng OSI. Ví dụ, TLS thường được xếp “giữa” tầng giao vận và tầng ứng dụng.
+          Tuy vậy, cách đánh số của OSI vẫn được dùng rộng rãi trong thuật ngữ. “Load balancer tầng 4” (L4) phân phối theo địa chỉ và cổng. “Load balancer tầng 7” (L7) hiểu nội dung HTTP như đường dẫn hay header. Bạn sẽ gặp lại phân biệt này ở Chương 4.7.</p>
+      </aside>
+
+      <h4>Đóng gói</h4>
+      <aside class="callout" data-kind="term" data-term="Encapsulation" data-vi="Đóng gói">
+        <p><strong>Đóng gói (Encapsulation)</strong> — khi dữ liệu đi xuống các tầng ở máy gửi, mỗi tầng thêm phần header của mình vào trước dữ liệu của tầng trên. Ở máy nhận, mỗi tầng đọc và gỡ header của mình rồi chuyển phần còn lại lên tầng trên.</p>
+      </aside>
+      <p>Một request HTTP của EAP trở thành dữ liệu của một TCP segment (thêm port nguồn, port đích, số thứ tự). Segment đó trở thành dữ liệu của một IP packet (thêm địa chỉ IP nguồn và đích). Packet đó lại trở thành dữ liệu của một frame Ethernet hoặc Wi-Fi.
+        Mỗi router trên đường đi chỉ cần mở tới tầng Internet để biết gửi tiếp packet đi đâu. Nó không cần, và thường không thể, đọc nội dung HTTP bên trong, nhất là khi đã được mã hóa bằng TLS.</p>
+
+      <h4>Mỗi tầng hỏng theo một cách khác nhau</h4>
+      <p>Giá trị thực tế lớn nhất của mô hình phân tầng là giúp <b>chẩn đoán</b>. Mỗi tầng có triệu chứng riêng khi hỏng:</p>
+      <table>
+        <thead><tr><th style="width:15%">Tầng</th><th>Triệu chứng điển hình</th><th style="width:28%">Công cụ kiểm tra</th></tr></thead>
+        <tbody>
+          <tr><td>Liên kết</td><td>Không có kết nối mạng nào; Wi-Fi chập chờn, mất gói nhiều</td><td>Trạng thái giao diện mạng</td></tr>
+          <tr><td>Internet</td><td>Không tới được máy đích; sai địa chỉ; không có đường đi</td><td><code>ping</code> (nếu ICMP không bị chặn), <code>traceroute</code>, <code>ip route</code></td></tr>
+          <tr><td>Giao vận</td><td><b>Connection refused</b>: tới được máy nhưng không có process nào nghe ở port đó. <b>Timeout</b>: gói tin bị chặn hoặc bị bỏ, thường do firewall</td><td><code>nc -vz host port</code>, <code>ss -ltnp</code> trên server</td></tr>
+          <tr><td>Ứng dụng</td><td>Có phản hồi, nhưng là mã lỗi: 4xx, 5xx, lỗi của giao thức database</td><td><code>curl -v</code>, log ứng dụng, log của proxy</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="foundation">
+        <p><b>“Connection refused” và “timeout” cho biết hai điều khác nhau.</b> Khi máy đích nhận được yêu cầu kết nối TCP nhưng không có process nào nghe ở port đó, hệ điều hành của máy đích trả lời ngay bằng một gói từ chối (RST). Client nhận lỗi refused gần như tức thì.
+          Nghĩa là: đường mạng tới máy đó thông, vấn đề nằm ở process (chưa chạy, nghe sai port, hoặc nghe sai địa chỉ). Ngược lại, khi firewall lặng lẽ bỏ gói tin, client không nhận được gì, và chỉ báo lỗi sau khi hết thời gian chờ. Nghĩa là: cần kiểm tra firewall và đường đi.
+          Trong Node.js, hai trường hợp này tương ứng với mã lỗi <code>ECONNREFUSED</code> và <code>ETIMEDOUT</code>.</p>
+      </aside>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 Địa chỉ IP, subnet, CIDR và NAT</h3>
+      <aside class="callout" data-kind="term" data-term="IP Address" data-vi="Địa chỉ IP">
+        <p><strong>Địa chỉ IP (IP Address)</strong> — định danh của một giao diện mạng ở tầng Internet. IPv4 dùng 32 bit, viết thành bốn số thập phân (ví dụ <code>192.168.1.23</code>), cho khoảng 4,3 tỉ địa chỉ. IPv6 dùng 128 bit, viết dạng hệ 16 (ví dụ <code>2001:db8::1</code>).</p>
+      </aside>
+      <p>Khoảng 4,3 tỉ địa chỉ IPv4 không đủ cho số thiết bị trên thế giới. IANA phân bổ những khối địa chỉ IPv4 lớn cuối cùng cho các cơ quan quản lý khu vực năm 2011. Phần lớn các đặc điểm của mạng ngày nay, đặc biệt là NAT, là hệ quả của sự khan hiếm này.</p>
+
+      <h4>Subnet và CIDR</h4>
+      <aside class="callout" data-kind="term" data-term="CIDR" data-vi="Ký hiệu dải địa chỉ">
+        <p><strong>CIDR (Classless Inter-Domain Routing)</strong> — cách viết một dải địa chỉ IP bằng địa chỉ đầu dải và độ dài tiền tố: <code>10.0.1.0/24</code> nghĩa là “mọi địa chỉ có 24 bit đầu giống <code>10.0.1.0</code>”. Phần còn lại (32 − 24 = 8 bit) dùng cho các máy trong dải, tức 2<sup>8</sup> = 256 địa chỉ.</p>
+      </aside>
+      <table>
+        <thead><tr><th>CIDR</th><th>Số địa chỉ</th><th>Ví dụ ý nghĩa</th></tr></thead>
+        <tbody>
+          <tr><td><code>/32</code></td><td>1</td><td>Đúng một máy, thường dùng trong quy tắc firewall: “chỉ cho phép IP này”</td></tr>
+          <tr><td><code>/24</code></td><td>256</td><td><code>10.0.1.0/24</code> = <code>10.0.1.0</code> tới <code>10.0.1.255</code>; một mạng văn phòng hoặc một subnet nhỏ</td></tr>
+          <tr><td><code>/16</code></td><td>65.536</td><td><code>10.0.0.0/16</code> = <code>10.0.0.0</code> tới <code>10.0.255.255</code></td></tr>
+          <tr><td><code>/0</code></td><td>Toàn bộ</td><td><code>0.0.0.0/0</code> = mọi địa chỉ IPv4; trong firewall nghĩa là “từ bất kỳ đâu”</td></tr>
+        </tbody>
+      </table>
+      <p>Trong một subnet truyền thống, địa chỉ đầu (địa chỉ mạng) và địa chỉ cuối (broadcast) không gán cho máy. Vì vậy một <code>/24</code> có 254 địa chỉ dùng được. Các nhà cung cấp cloud thường giữ lại thêm vài địa chỉ trong mỗi subnet. Chi tiết này sẽ gặp lại ở Chương 6.16.</p>
+
+      <h4>Các loại địa chỉ đặc biệt</h4>
+      <table>
+        <thead><tr><th style="width:26%">Loại</th><th>Dải</th><th>Ý nghĩa thực tế</th></tr></thead>
+        <tbody>
+          <tr><td>Private (RFC 1918)</td><td><code>10.0.0.0/8</code>, <code>172.16.0.0/12</code>, <code>192.168.0.0/16</code></td><td>Dùng trong mạng nội bộ; không được định tuyến trên Internet công cộng. Nhiều mạng khác nhau dùng lại cùng các dải này</td></tr>
+          <tr><td>Loopback</td><td><code>127.0.0.0/8</code> (thường dùng <code>127.0.0.1</code>), IPv6 <code>::1</code></td><td>Chính máy này; gói tin không bao giờ rời khỏi máy</td></tr>
+          <tr><td>“Mọi địa chỉ” khi bind</td><td><code>0.0.0.0</code> (IPv6 <code>::</code>)</td><td>Khi một server <em>nghe</em> trên địa chỉ này, nó nhận kết nối đến qua mọi giao diện mạng của máy</td></tr>
+          <tr><td>Dành cho tài liệu (RFC 5737)</td><td><code>192.0.2.0/24</code>, <code>198.51.100.0/24</code>, <code>203.0.113.0/24</code></td><td>Dùng trong ví dụ và tài liệu. Giáo trình này dùng các dải này cho địa chỉ công khai giả định</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Server đang chạy ở <code>localhost:3000</code> nên ai trong mạng cũng gọi được.” <b>Thực tế:</b> nếu process nghe trên <code>127.0.0.1</code>, chỉ process trên <em>cùng máy</em> kết nối được. Muốn nhận kết nối từ máy khác, process phải nghe trên <code>0.0.0.0</code> hoặc trên địa chỉ IP cụ thể của giao diện mạng.
+          Điều ngược lại cũng quan trọng: nghe trên <code>127.0.0.1</code> là một cách bảo vệ tốt cho những thứ chỉ được gọi từ cùng máy, như PostgreSQL hay API đứng sau reverse proxy. Container có mạng riêng, nên “localhost” bên trong container không phải là máy host. Chương 1.11 sẽ phân tích điều này.
+          Ngoài ra, tên <code>localhost</code> có thể được phân giải thành <code>::1</code> (IPv6) thay vì <code>127.0.0.1</code>, tùy hệ điều hành và runtime. Nếu server chỉ nghe trên IPv4, client sẽ nhận connection refused.</p>
+      </aside>
+
+      <h4>NAT và hệ quả kiến trúc</h4>
+      <aside class="callout" data-kind="term" data-term="NAT" data-vi="Chuyển đổi địa chỉ mạng">
+        <p><strong>Chuyển đổi địa chỉ mạng (Network Address Translation, NAT)</strong> — cơ chế cho phép nhiều máy dùng địa chỉ private đi ra Internet qua một (hoặc vài) địa chỉ public. Router NAT thay địa chỉ và port nguồn của gói tin đi ra bằng địa chỉ public của nó, ghi nhớ ánh xạ, và dùng ánh xạ đó để chuyển phản hồi về đúng máy bên trong.</p>
+      </aside>
+      <p>NAT giải quyết sự khan hiếm địa chỉ IPv4, nhưng tạo ra một hệ quả kiến trúc lớn: <b>máy nằm sau NAT không nhận được kết nối do bên ngoài khởi tạo</b>. Router NAT chỉ biết chuyển gói tin vào trong nếu nó là phản hồi của một kết nối mà máy bên trong đã mở. Một kết nối mới từ ngoài vào không khớp ánh xạ nào, nên bị bỏ (trừ khi cấu hình chuyển tiếp port).</p>
+      <aside class="callout" data-kind="principle">
+        <p><b>Thiết bị nằm sau NAT phải là bên chủ động kết nối ra.</b> Đây là lý do kỹ thuật sâu xa của nhiều điều ở <a href="c04.html">Chương 1.4</a>: server không thể tự kết nối tới trình duyệt; push trên web phải dùng kết nối do client mở (SSE, WebSocket); webhook chỉ dùng được giữa các server có địa chỉ công khai; và P2P cần các kỹ thuật vượt NAT hoặc server chuyển tiếp.
+          Khi thiết kế cho thiết bị đặt ở mạng của khách hàng (kiosk, thiết bị IoT, agent cài tại doanh nghiệp), hãy mặc định rằng thiết bị chỉ có thể kết nối <em>ra</em>, thường chỉ qua cổng 443.
+          <br><b>Ngoại lệ:</b> với IPv6, mỗi thiết bị về nguyên tắc có địa chỉ công khai riêng và không cần NAT. Nhưng firewall của mạng vẫn thường chặn kết nối vào theo mặc định, nên kết luận thực tế gần như không đổi.</p>
+      </aside>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 Định tuyến, port và socket</h3>
+      <h4>Định tuyến</h4>
+      <p>Gói tin đi từ nguồn tới đích qua từng chặng. Mỗi router nhìn địa chỉ IP đích, tra bảng định tuyến của nó và chuyển gói tin sang router tiếp theo gần đích hơn. Không router nào biết toàn bộ đường đi. Một máy thông thường chỉ có một quy tắc đơn giản: địa chỉ trong subnet của mình thì gửi trực tiếp; mọi địa chỉ khác thì gửi cho <b>default gateway</b>, thường là router của mạng.</p>
+      <p>Đường đi giữa hai điểm có thể thay đổi bất cứ lúc nào, và các gói tin của cùng một kết nối có thể đi theo các đường khác nhau. Đây là ngộ nhận “cấu trúc mạng không thay đổi” ở Chương 1.4.</p>
+
+      <h4>Port và socket</h4>
+      <aside class="callout" data-kind="term" data-term="Port" data-vi="Cổng">
+        <p><strong>Cổng (Port)</strong> — số 16 bit (0–65535) ở tầng giao vận, dùng để xác định process nào trên một máy sẽ nhận dữ liệu. Địa chỉ IP đưa gói tin tới đúng máy. Port đưa dữ liệu tới đúng process trên máy đó.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Socket" data-vi="Socket">
+        <p><strong>Socket</strong> — điểm đầu cuối của một kênh giao tiếp, mà hệ điều hành cung cấp cho process. Một server mở một <em>listening socket</em> trên một địa chỉ và port để chờ kết nối. Mỗi kết nối TCP được hệ điều hành định danh bằng bộ bốn: IP nguồn, port nguồn, IP đích, port đích.</p>
+      </aside>
+      <p>Bộ bốn này giải thích vì sao một server nghe trên port 443 phục vụ được hàng chục nghìn kết nối cùng lúc: mọi kết nối có cùng IP đích và port đích, nhưng mỗi client có IP nguồn hoặc port nguồn khác nhau. Phía client, hệ điều hành tự chọn một <b>port tạm (ephemeral port)</b> cho mỗi kết nối đi ra. Trên Linux, dải mặc định là 32768–60999.</p>
+      <table>
+        <thead><tr><th>Port</th><th>Dịch vụ</th><th>Trong EAP</th></tr></thead>
+        <tbody>
+          <tr><td>22</td><td>SSH</td><td>Quản trị máy chủ; chỉ mở cho địa chỉ được phép</td></tr>
+          <tr><td>80</td><td>HTTP</td><td>Chỉ để chuyển hướng sang HTTPS</td></tr>
+          <tr><td>443</td><td>HTTPS</td><td>Cổng duy nhất người dùng truy cập; cũng là cổng API gọi ra nhà cung cấp LLM</td></tr>
+          <tr><td>587</td><td>Gửi email qua SMTP (submission)</td><td>API gọi ra dịch vụ email</td></tr>
+          <tr><td>3000</td><td>(tự chọn)</td><td>Node.js API, chỉ nghe trên <code>127.0.0.1</code></td></tr>
+          <tr><td>5432</td><td>PostgreSQL</td><td>Chỉ nghe trên <code>127.0.0.1</code> trong v0.1</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="context">
+        <p>Trên Linux, một process thông thường không được nghe trên port dưới 1024 nếu không có quyền đặc biệt. Đây là một lý do thực tế để Node.js nghe ở port cao như 3000, còn port 443 do reverse proxy đảm nhận. Mỗi kết nối đi ra cũng chiếm một port tạm.
+          Một ứng dụng mở và đóng kết nối liên tục tới cùng một đích có thể dùng hết port tạm, và đó là một lý do nữa để dùng lại kết nối bằng connection pool (Chương 1.8).</p>
+      </aside>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 TCP và UDP</h3>
+      <aside class="callout" data-kind="term" data-term="TCP" data-vi="Giao thức điều khiển truyền tải">
+        <p><strong>TCP (Transmission Control Protocol)</strong> — giao thức giao vận hướng kết nối. Nó cung cấp cho ứng dụng một <b>luồng byte tin cậy, đúng thứ tự</b>: dữ liệu gửi đi sẽ đến đủ và đúng thứ tự, hoặc kết nối báo lỗi. TCP tự gửi lại gói bị mất, sắp xếp lại gói đến sai thứ tự, và điều chỉnh tốc độ gửi để không làm quá tải bên nhận hay mạng.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="UDP" data-vi="Giao thức gói dữ liệu người dùng">
+        <p><strong>UDP (User Datagram Protocol)</strong> — giao thức giao vận không kết nối. Mỗi datagram được gửi độc lập, có thể mất, trùng hoặc đến sai thứ tự, và UDP không làm gì để khắc phục. Đổi lại, nó không có chi phí thiết lập kết nối và không bị chậm lại bởi việc chờ gói bị mất.</p>
+      </aside>
+      <table>
+        <thead><tr><th>Tiêu chí</th><th>TCP</th><th>UDP</th></tr></thead>
+        <tbody>
+          <tr><td>Kết nối</td><td>Phải thiết lập trước khi gửi dữ liệu (Chương 1.6)</td><td>Không</td></tr>
+          <tr><td>Độ tin cậy, thứ tự</td><td>Có</td><td>Không</td></tr>
+          <tr><td>Ranh giới thông điệp</td><td>Không giữ: chỉ là một luồng byte</td><td>Giữ: mỗi datagram là một thông điệp</td></tr>
+          <tr><td>Khi mất một gói</td><td>Dữ liệu phía sau phải chờ gói đó được gửi lại</td><td>Dữ liệu phía sau đến bình thường</td></tr>
+          <tr><td>Dùng cho</td><td>HTTP/1.1, HTTP/2, giao thức database, SMTP, SSH</td><td>DNS (phần lớn truy vấn), gọi thoại và video, game, QUIC</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="foundation">
+        <p><b>TCP là luồng byte, không phải luồng thông điệp.</b> Nếu ứng dụng gửi hai thông điệp liên tiếp, bên nhận có thể đọc được chúng dính vào nhau, hoặc một thông điệp bị tách thành nhiều lần đọc. TCP không biết thông điệp bắt đầu và kết thúc ở đâu.
+          Vì vậy mọi giao thức ứng dụng chạy trên TCP đều phải tự <b>đóng khung</b> thông điệp. HTTP/1.1 dùng header <code>Content-Length</code>, hoặc chia body thành từng khối có ghi độ dài (chunked). Giao thức của PostgreSQL ghi độ dài ở đầu mỗi thông điệp.
+          Hiểu điều này giúp bạn hiểu streaming câu trả lời LLM ở Chương 1.6: dữ liệu đến từng mảnh, và client phải tự ghép và tách thành các sự kiện.</p>
+      </aside>
+      <p>Tính chất “phải chờ gói bị mất” của TCP gọi là <b>head-of-line blocking</b>: một gói mất làm mọi dữ liệu phía sau trên cùng kết nối phải đợi. Với gọi video, chờ một khung hình cũ là vô nghĩa, nên các ứng dụng này dùng UDP và chấp nhận mất mát.
+        QUIC, nền tảng của HTTP/3, xây cơ chế tin cậy của riêng nó trên UDP để tránh vấn đề này khi nhiều luồng dùng chung một kết nối. Chương 1.6 sẽ trình bày thêm.</p>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 Latency, bandwidth và throughput</h3>
+      <aside class="callout" data-kind="term" data-term="Latency vs Bandwidth vs Throughput" data-vi="Độ trễ, băng thông và thông lượng">
+        <p><strong>Độ trễ (Latency)</strong> — thời gian để dữ liệu đi từ điểm này tới điểm kia. Thường đo bằng <b>round-trip time (RTT)</b>: thời gian đi và về. <strong>Băng thông (Bandwidth)</strong> — lượng dữ liệu tối đa đường truyền có thể mang trong một đơn vị thời gian, ví dụ 100 Mbps. <strong>Thông lượng (Throughput)</strong> — lượng dữ liệu thực tế truyền được trong một đơn vị thời gian, luôn không vượt băng thông.</p>
+      </aside>
+      <p>Hình ảnh một đường ống: độ trễ là chiều dài ống, băng thông là độ rộng ống, thông lượng là lượng nước thực sự chảy qua. Ống rộng hơn không làm nước đến đầu kia sớm hơn.</p>
+      <p>Thời gian để truyền một khối dữ liệu có thể ước lượng thô là:</p>
+      <p style="text-align:center"><b>thời gian ≈ độ trễ + kích thước / thông lượng</b></p>
+      <ul>
+        <li>Một request API nhỏ (vài KB) qua đường có RTT 50 ms: thời gian gần như hoàn toàn là độ trễ. Nâng băng thông gấp 10 lần không giúp gì.</li>
+        <li>Upload file 50 MB qua đường upload 10 Mbps: 50 MB = 400 Mb, nên mất khoảng 400 / 10 = <b>40 giây</b> chỉ để truyền dữ liệu, chưa tính thời gian xử lý. Ở đây băng thông quyết định. Con số này ảnh hưởng trực tiếp tới timeout của proxy và trải nghiệm upload của EAP.</li>
+      </ul>
+      <p>Hiểu đúng nguyên nhân giúp chọn đúng cách sửa: chậm vì độ trễ thì giảm số round trip hoặc đặt thành phần gần nhau hơn; chậm vì băng thông thì giảm kích thước dữ liệu (nén, phân trang) hoặc nâng đường truyền.</p>
+
+      <h4>Giới hạn vật lý</h4>
+      <p>Ánh sáng trong cáp quang đi khoảng 200.000 km/s, tức khoảng 5 micro giây cho mỗi km. Hà Nội cách Tokyo khoảng 3.700 km theo đường chim bay, nên độ trễ một chiều tối thiểu khoảng 18 ms và RTT tối thiểu khoảng 37 ms. Thực tế cao hơn, vì cáp không đi thẳng và mỗi router thêm thời gian xử lý.
+        Không công nghệ nào vượt qua được giới hạn này. Với những tenant Nhật Bản yêu cầu lưu dữ liệu tại Nhật (ràng buộc khu vực dữ liệu của EAP), khi người dùng ở Việt Nam truy cập, mỗi round trip tới database ở Tokyo tốn ít nhất vài chục mili giây.</p>
+
+      <h4>Các con số độ trễ nên biết</h4>
+      <p>Jeff Dean và Peter Norvig phổ biến danh sách “những con số độ trễ mọi lập trình viên nên biết”. Giá trị tuyệt đối thay đổi theo phần cứng, nhưng <b>bậc độ lớn</b> và khoảng cách giữa chúng thì ổn định. Bảng dưới đây là các giá trị ước lượng theo bậc độ lớn, không phải số đo chính xác:</p>
+      <table>
+        <thead><tr><th>Thao tác</th><th>Bậc độ lớn</th><th>Quy đổi trực quan</th></tr></thead>
+        <tbody>
+          <tr><td>Truy cập bộ nhớ chính (RAM)</td><td>~100 ns</td><td>Đơn vị cơ sở</td></tr>
+          <tr><td>Đọc ngẫu nhiên từ SSD</td><td>~100 µs</td><td>Chậm hơn RAM khoảng 1.000 lần</td></tr>
+          <tr><td>Round trip qua loopback (cùng máy)</td><td>Dưới 0,1 ms</td><td>API gọi PostgreSQL trên cùng máy chủ trong EAP v0.1</td></tr>
+          <tr><td>Round trip trong cùng datacenter</td><td>~0,1–0,5 ms</td><td>API gọi database trên máy khác cùng mạng nội bộ</td></tr>
+          <tr><td>Round trip trong cùng khu vực địa lý</td><td>Vài ms tới khoảng 10 ms</td><td>Giữa hai datacenter cùng thành phố hoặc cùng region</td></tr>
+          <tr><td>Round trip giữa các châu lục</td><td>~100–300 ms</td><td>Việt Nam tới Mỹ hoặc châu Âu</td></tr>
+          <tr><td>LLM: tới token đầu tiên</td><td>Vài trăm ms tới vài giây</td><td>Phụ thuộc mạnh vào model, độ dài prompt, tải của nhà cung cấp</td></tr>
+          <tr><td>LLM: hoàn tất một câu trả lời</td><td>Vài giây tới vài chục giây</td><td>Tỉ lệ với số token sinh ra</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="principle">
+        <p><b>Biết bậc độ lớn để định hướng, đo số thật để quyết định.</b> Bảng trên cho biết nên tìm thời gian ở đâu. Trong một request hỏi đáp của EAP, thời gian LLM (giây) lớn hơn thời gian truy vấn database trên cùng máy (dưới mili giây) khoảng một nghìn lần. Tối ưu vòng lặp JavaScript trong luồng đó gần như vô nghĩa.
+          Nhưng khi PostgreSQL được tách sang máy khác, một trang thực hiện 100 truy vấn tuần tự sẽ tốn thêm vài chục mili giây chỉ cho các round trip. Đây là nơi số lượng round trip bắt đầu đáng kể.
+          <br><b>Ngoại lệ:</b> bảng không thay được việc đo. Mạng di động, mạng doanh nghiệp có proxy, hay giờ cao điểm của nhà cung cấp LLM có thể làm các con số khác xa bảng.</p>
+      </aside>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 Firewall, proxy và reverse proxy</h3>
+      <aside class="callout" data-kind="term" data-term="Firewall" data-vi="Tường lửa">
+        <p><strong>Tường lửa (Firewall)</strong> — thành phần cho phép hoặc chặn lưu lượng mạng theo quy tắc, thường dựa trên địa chỉ IP, port, giao thức và chiều đi. Firewall “có trạng thái” (stateful) nhớ các kết nối đã được phép, nên tự động cho phản hồi của chúng đi qua.</p>
+      </aside>
+      <p>Quy tắc firewall tốt bắt đầu từ <b>chặn mặc định</b> với chiều vào, rồi chỉ mở đúng những gì cần. Firewall có thể nằm trên chính máy chủ (như <code>nftables</code>, <code>ufw</code> trên Linux), ở thiết bị mạng, hoặc là dịch vụ của cloud (security group, Chương 6.16).</p>
+
+      <aside class="callout" data-kind="term" data-term="Reverse Proxy" data-vi="Proxy ngược">
+        <p><strong>Proxy (forward proxy)</strong> — trung gian đại diện cho <em>client</em>: client gửi request qua proxy, proxy gửi tiếp tới server. Server thấy địa chỉ của proxy. Ví dụ: proxy của mạng doanh nghiệp. <strong>Proxy ngược (Reverse Proxy)</strong> — trung gian đại diện cho <em>server</em>: client tưởng mình nói chuyện với server, thật ra nói chuyện với proxy, và proxy chuyển request tới một hoặc nhiều server phía sau. Ví dụ: Nginx, Caddy, HAProxy, Envoy.</p>
+      </aside>
+      <p>Reverse proxy thường đảm nhận những việc không thuộc logic nghiệp vụ nhưng mọi ứng dụng đều cần:</p>
+      <ul>
+        <li><b>Kết thúc TLS:</b> giữ chứng chỉ và giải mã HTTPS, để ứng dụng phía sau chỉ xử lý HTTP thường trên mạng nội bộ (Chương 1.6).</li>
+        <li><b>Định tuyến:</b> theo tên miền hoặc đường dẫn, ví dụ <code>/api/</code> tới Node.js, mọi thứ khác tới file tĩnh của SPA.</li>
+        <li><b>Phục vụ file tĩnh</b> hiệu quả hơn ứng dụng Node.js.</li>
+        <li><b>Phân phối tải</b> giữa nhiều instance (Chương 4.7).</li>
+        <li><b>Bảo vệ:</b> giới hạn kích thước request, giới hạn tần suất, che giấu cấu trúc bên trong, và đệm dữ liệu cho client chậm để process ứng dụng không bị giữ lâu.</li>
+      </ul>
+      <aside class="callout" data-kind="principle">
+        <p><b>Mỗi chặng trung gian có giới hạn riêng, và giới hạn trên toàn bộ chuỗi phải nhất quán.</b> Câu chuyện mở đầu là ví dụ điển hình. Ứng dụng cho phép 50 MB, nhưng proxy cho phép 1 MB. Ứng dụng cần 90 giây, nhưng proxy chỉ chờ 60 giây. Lỗi xuất hiện ở chặng có giới hạn chặt nhất, thường là chặng mà developer ít nghĩ tới nhất.
+          Khi đặt một giới hạn (kích thước, timeout), hãy liệt kê mọi chặng trên đường đi (trình duyệt, proxy, load balancer, ứng dụng, database, dịch vụ ngoài) và kiểm tra giới hạn của từng chặng.
+          <br>Với timeout, quy tắc chung là chặng bên ngoài nên chờ lâu hơn chặng bên trong một chút. Khi đó chặng bên trong hết giờ trước và trả về lỗi có ý nghĩa, thay vì chặng ngoài cắt ngang trong khi chặng trong vẫn đang làm việc vô ích. Chương 5.15 sẽ phân tích timeout trong hệ phân tán.</p>
+      </aside>
+      <p>Với Nginx, ba giá trị mặc định thường gây bất ngờ: <code>client_max_body_size</code> là 1 MB (vượt quá thì trả 413); <code>proxy_read_timeout</code> là 60 giây (upstream không gửi gì trong khoảng đó thì trả 504); và <code>proxy_buffering</code> bật, nên proxy gom dữ liệu từ upstream trước khi gửi cho client, làm hỏng streaming nếu không tắt cho các endpoint stream (Chương 1.6).</p>
+
+      <h4>Địa chỉ thật của client phía sau proxy</h4>
+      <p>Khi có reverse proxy, mọi kết nối mà Node.js nhận được đều đến từ proxy, tức <code>127.0.0.1</code>. Để biết địa chỉ thật của người dùng (cho log, giới hạn tần suất, kiểm toán), proxy thêm header <code>X-Forwarded-For</code>, hoặc header chuẩn <code>Forwarded</code> theo RFC 7239.</p>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Đọc IP người dùng từ header <code>X-Forwarded-For</code> là được.” <b>Thực tế:</b> header là dữ liệu do client gửi, và client có thể tự đặt bất kỳ giá trị nào (ranh giới tin cậy, Chương 1.4). Chỉ được tin phần header do <em>proxy của chính bạn</em> thêm vào.
+          Trong Express, cấu hình <code>app.set("trust proxy", "loopback")</code> báo cho Express chỉ tin proxy kết nối từ loopback, và <code>req.ip</code> sẽ trả về địa chỉ đúng. <b>Hệ quả nếu hiểu sai:</b> giới hạn tần suất theo IP bị vượt qua dễ dàng, log kiểm toán ghi sai địa chỉ.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 Đóng gói qua các tầng</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  subgraph S["Máy gửi — đóng gói từ trên xuống"]
+    direction TB
+    A1["Ứng dụng<br/>HTTP request"] --> A2["Giao vận<br/>TCP segment: thêm port nguồn, port đích"]
+    A2 --> A3["Internet<br/>IP packet: thêm IP nguồn, IP đích"]
+    A3 --> A4["Liên kết<br/>Frame: thêm địa chỉ phần cứng"]
+  end
+  subgraph R["Máy nhận — mở gói từ dưới lên"]
+    direction TB
+    B4["Liên kết<br/>gỡ frame"] --> B3["Internet<br/>gỡ IP header"]
+    B3 --> B2["Giao vận<br/>giao cho process đang nghe port đích"]
+    B2 --> B1["Ứng dụng<br/>HTTP request"]
+  end
+  S -- "qua các router<br/>mỗi chặng đóng frame mới" --> R
+      </pre>
+      <figcaption>Mỗi tầng thêm header của mình khi gửi và gỡ header đó khi nhận. Router trên đường đi chỉ mở tới tầng Internet.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Bước “giao cho process đang nghe port đích” ở máy nhận là nơi lỗi connection refused xảy ra: nếu không có process nào nghe port đó, hệ điều hành trả về từ chối. Mọi tầng phía dưới đã làm đúng việc của chúng.
+      Ngược lại, nếu firewall trên đường đi bỏ gói tin, gói không bao giờ tới máy nhận, và máy gửi chỉ biết khi hết thời gian chờ. Hai lỗi nghe có vẻ giống nhau lại xảy ra ở hai nơi khác nhau trên sơ đồ.</p>
+
+    <h3>4.2 Đường đi của một request từ văn phòng tenant tới EAP</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  L["Laptop nhân viên<br/>IP private 192.168.1.23"] --> W["Router văn phòng<br/>NAT: đổi nguồn thành 203.0.113.10"]
+  W --> I["Internet<br/>nhiều router của nhiều nhà mạng"]
+  I --> FW["Firewall máy chủ EAP<br/>chỉ cho phép vào 443 và 80"]
+  FW --> NG["Nginx · nghe 0.0.0.0:443<br/>kết thúc TLS, định tuyến /api/"]
+  NG --> APP["Node.js API<br/>nghe 127.0.0.1:3000"]
+  APP --> PG[("PostgreSQL<br/>nghe 127.0.0.1:5432")]
+      </pre>
+      <figcaption>Địa chỉ IP nguồn bị NAT thay đổi trên đường đi. Hai chặng cuối nằm hoàn toàn bên trong máy chủ, qua loopback.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Máy chủ EAP thấy request đến từ <code>203.0.113.10</code>, địa chỉ public của văn phòng, không phải <code>192.168.1.23</code>. Mọi nhân viên trong cùng văn phòng có cùng địa chỉ nguồn này. Vì vậy giới hạn tần suất theo IP có thể vô tình chặn cả một văn phòng, và nên dựa trên người dùng hoặc tenant sau khi xác thực.
+      Node.js lại thấy mọi request đến từ <code>127.0.0.1</code>, tức Nginx, và chỉ biết địa chỉ <code>203.0.113.10</code> qua header mà Nginx thêm vào.</p>
+
+    <h3>4.3 Sơ đồ mạng của EAP v0.1</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  NET["Người dùng trên Internet"]
+  ADMIN["Quản trị viên<br/>từ IP được phép"]
+  subgraph HOST["Máy chủ EAP v0.1 — IP công khai 198.51.100.20"]
+    FW["Firewall: chặn mặc định chiều vào<br/>mở 443, 80; mở 22 chỉ cho IP quản trị"]
+    NG["Nginx · 0.0.0.0:443 và :80<br/>TLS · file tĩnh SPA · /api/ tới app"]
+    APP["Node.js API · 127.0.0.1:3000"]
+    PG[("PostgreSQL · 127.0.0.1:5432")]
+    DISK[("Ổ đĩa · file upload")]
+    FW --> NG
+    NG -- "/api/*" --> APP
+    APP --> PG
+    APP --> DISK
+  end
+  LLM["Nhà cung cấp LLM"]
+  SMTP["Dịch vụ email"]
+  NET -- "HTTPS 443" --> FW
+  ADMIN -- "SSH 22" --> FW
+  APP -- "chiều ra · HTTPS 443" --> LLM
+  APP -- "chiều ra · SMTP 587" --> SMTP
+  classDef internal fill:#e3f1e6,stroke:#2f7a45,color:#1d2026
+  classDef edge fill:#fde2e1,stroke:#c0362c,color:#1d2026
+  class APP,PG internal
+  class FW,NG edge
+      </pre>
+      <figcaption>Màu đỏ: thành phần tiếp xúc với Internet. Màu xanh: thành phần chỉ nghe trên loopback, không thể kết nối tới từ bên ngoài máy kể cả khi firewall bị cấu hình sai.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Chỉ Nginx nghe trên địa chỉ công khai. Node.js và PostgreSQL chỉ nghe trên loopback. Đây là hai lớp bảo vệ độc lập: nếu một ngày ai đó vô tình mở port 5432 trên firewall, PostgreSQL vẫn không nhận kết nối từ ngoài vì nó không nghe trên giao diện mạng công khai.
+      Chiều ra được giới hạn ở những gì cần: 443 tới LLM, 587 tới dịch vụ email. Sơ đồ cũng cho thấy giới hạn của thiết kế: mọi thứ trên một máy là một SPOF (Chương 1.1), và PostgreSQL không thể chuyển sang máy khác mà không thay đổi cách nó nghe kết nối. Bài tập của chương xử lý đúng bước này.</p>
+
+    <h3>4.4 Chẩn đoán lỗi kết nối theo tầng</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  START["Request thất bại"] --> Q1{"Có phản hồi<br/>HTTP?"}
+  Q1 -- "Có" --> Q2{"Ai tạo<br/>phản hồi?"}
+  Q2 -- "Proxy: 413, 502, 504" --> P1["Giới hạn hoặc lỗi kết nối<br/>giữa proxy và ứng dụng"]
+  Q2 -- "Ứng dụng: 4xx, 5xx" --> P2["Đọc log ứng dụng<br/>lỗi logic, quyền, dữ liệu"]
+  Q1 -- "Không" --> Q3{"Lỗi gì?"}
+  Q3 -- "Không phân giải được tên" --> P3["DNS · Chương 1.6"]
+  Q3 -- "Connection refused" --> P4["Tới được máy, không ai nghe port<br/>process chưa chạy · sai port · sai địa chỉ bind"]
+  Q3 -- "Timeout" --> P5["Gói bị chặn hoặc không có đường<br/>firewall · định tuyến · máy tắt"]
+  Q3 -- "Lỗi chứng chỉ" --> P6["TLS · Chương 1.6"]
+      </pre>
+      <figcaption>Câu hỏi đầu tiên luôn là: request đã đi tới đâu? Mỗi nhánh thu hẹp phạm vi tìm kiếm về một tầng và một nhóm thành phần.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Để biết ai tạo ra phản hồi, xem header <code>Server</code>, nội dung body (trang lỗi mặc định của proxy trông rất khác lỗi JSON của API), và log của proxy lẫn ứng dụng. Câu chuyện mở đầu thuộc nhánh “Có phản hồi HTTP, do proxy tạo ra”. Đội mất hai giờ vì bắt đầu tìm ở nhánh “ứng dụng”. Một lệnh <code>curl -v</code> cho thấy header <code>Server: nginx</code> và body là trang lỗi mặc định của Nginx, đủ để chuyển hướng tìm kiếm ngay lập tức.
+      Phản xạ quan trọng nhất cây này dạy là: <b>xác định request đã đi tới đâu trước khi đoán nó hỏng ở đâu</b>.</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — Thiết kế mạng cho EAP v0.1</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> EAP v0.1 chạy trên một máy chủ Linux có một IP công khai: Nginx, Node.js API, PostgreSQL và thư mục lưu file upload. Cần mở đúng những gì cần và cấu hình giới hạn nhất quán với ứng dụng (<code>MAX_UPLOAD_MB=50</code>, luồng upload đồng bộ có thể mất vài phút).</p>
+    </aside>
+    <p><b>Quy tắc firewall:</b></p>
+    <table>
+      <thead><tr><th>Chiều</th><th>Port</th><th>Nguồn / đích</th><th>Lý do</th></tr></thead>
+      <tbody>
+        <tr><td>Vào</td><td>443</td><td>Mọi nơi</td><td>Người dùng truy cập ứng dụng</td></tr>
+        <tr><td>Vào</td><td>80</td><td>Mọi nơi</td><td>Chỉ để chuyển hướng sang HTTPS, và cho quy trình cấp chứng chỉ (Chương 1.6)</td></tr>
+        <tr><td>Vào</td><td>22</td><td>Chỉ dải IP của văn phòng hoặc VPN của đội</td><td>Quản trị; không mở SSH cho toàn Internet</td></tr>
+        <tr><td>Vào</td><td>Mọi port khác</td><td>Chặn</td><td>Mặc định chặn</td></tr>
+        <tr><td>Ra</td><td>443</td><td>Mọi nơi (hoặc danh sách nhà cung cấp nếu quản lý được)</td><td>Gọi LLM, cập nhật hệ thống</td></tr>
+        <tr><td>Ra</td><td>587</td><td>Máy chủ của dịch vụ email</td><td>Gửi email</td></tr>
+      </tbody>
+    </table>
+    <p><b>Cấu hình Nginx</b> (phần liên quan; chứng chỉ TLS ở Chương 1.6):</p>
+    <pre><code>server {
+  listen 443 ssl;
+  server_name app.eap.example;
+
+  root /srv/eap/web/dist;            # file tĩnh của Vue SPA
+  location / {
+    try_files $uri $uri/ /index.html; # mọi đường dẫn của SPA đều trả về index.html
+  }
+
+  location /api/ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    client_max_body_size 55m;   # lớn hơn MAX_UPLOAD_MB = 50 một chút, vì body multipart có thêm phần đầu
+    proxy_read_timeout 300s;    # tạm thời: luồng upload đồng bộ của v0.1 có thể mất vài phút
+  }
+}</code></pre>
+    <p>Và trong Node.js:</p>
+    <pre><code>app.set("trust proxy", "loopback"); // chỉ tin X-Forwarded-For do Nginx trên cùng máy thêm vào
+app.listen(3000, "127.0.0.1");      // không nghe trên giao diện công khai</code></pre>
+    <p><b>Đánh đổi được ghi nhận.</b> <code>proxy_read_timeout 300s</code> là giải pháp tạm, đặt cho cả <code>/api/</code>. Một request bị treo sẽ giữ kết nối tới 5 phút. Giải pháp đúng là chuyển xử lý tài liệu sang bất đồng bộ (Chương 4.13), khi đó upload chỉ cần vài giây và timeout có thể giảm lại.
+      Quyết định này được ghi thành ADR, kèm điều kiện để xem lại.</p>
+
+    <h3>Ví dụ 2 — E-commerce: trang thanh toán chậm vì round trip</h3>
+    <p><b>Bối cảnh.</b> Một trang thương mại điện tử chạy ở datacenter tại Singapore. Khi khách bấm “Thanh toán”, server thực hiện tuần tự: kiểm tra tồn kho, tính giá, áp mã giảm giá (ba dịch vụ nội bộ, mỗi lần gọi khoảng 5 ms), rồi gọi dịch vụ chống gian lận và cổng thanh toán, cả hai đặt ở Mỹ, RTT khoảng 200 ms.</p>
+    <p><b>Phân tích.</b> Ba lời gọi nội bộ tốn khoảng 15 ms. Mỗi lời gọi sang Mỹ cần ít nhất một RTT. Nếu mỗi lần lại mở kết nối mới, cần thêm round trip để thiết lập kết nối TCP và TLS (Chương 1.6). Khi đó một lời gọi có thể tốn khoảng 3 RTT, tức 600 ms, và hai lời gọi là 1,2 giây.</p>
+    <table>
+      <thead><tr><th>Cải tiến</th><th>Tác dụng</th><th>Điều kiện</th></tr></thead>
+      <tbody>
+        <tr><td>Dùng lại kết nối (keep-alive, connection pool)</td><td>Mỗi lời gọi chỉ còn khoảng 1 RTT: tổng hai lời gọi khoảng 400 ms</td><td>Client HTTP được cấu hình giữ kết nối</td></tr>
+        <tr><td>Gọi song song những bước độc lập</td><td>Ba lời gọi nội bộ song song: khoảng 5 ms thay vì 15 ms</td><td>Chỉ áp dụng khi các bước không phụ thuộc kết quả của nhau</td></tr>
+        <tr><td>Chọn endpoint của nhà cung cấp gần hơn</td><td>RTT có thể giảm từ khoảng 200 ms xuống vài chục ms</td><td>Nhà cung cấp có điểm truy cập ở châu Á</td></tr>
+      </tbody>
+    </table>
+    <p><b>Giới hạn không vượt qua được:</b> thanh toán phụ thuộc kết quả kiểm tra gian lận, nên hai lời gọi này buộc phải tuần tự. Với endpoint ở Mỹ, tổng thời gian không thể dưới 2 RTT, khoảng 400 ms. Đây là ví dụ cho thấy <b>vị trí địa lý của phụ thuộc là một quyết định kiến trúc</b>, không chỉ là chi tiết vận hành.</p>
+
+    <h3>Ví dụ 3 — Floor Map kiosk trong mạng của trung tâm thương mại</h3>
+    <p><b>Bối cảnh.</b> 40 kiosk được kết nối vào mạng nội bộ của trung tâm thương mại, dải <code>10.20.0.0/24</code>, nhận địa chỉ tự động. Bộ phận IT của trung tâm chỉ cho phép kết nối <em>ra</em> Internet qua port 443. Không mở port nào từ ngoài vào.</p>
+    <p><b>Hệ quả kiến trúc:</b></p>
+    <ul>
+      <li><b>Server không thể kết nối tới kiosk.</b> Kiosk nằm sau NAT và firewall của trung tâm. Mọi cập nhật dữ liệu phải do kiosk chủ động kéo về: polling định kỳ có jitter, hoặc giữ một kết nối SSE do kiosk mở ra. Điều khiển từ xa (khởi động lại, cập nhật phần mềm) cũng đi qua kết nối do kiosk mở.</li>
+      <li><b>Không định danh kiosk bằng địa chỉ IP.</b> Địa chỉ private có thể đổi mỗi lần khởi động, và mọi kiosk đi ra Internet với cùng một địa chỉ public của trung tâm. Kiosk được định danh bằng thông tin xác thực riêng, như đã thiết kế ở Chương 1.4.</li>
+      <li><b>Chỉ dùng port 443.</b> Mọi giao tiếp (đồng bộ dữ liệu, gửi thống kê, kết nối điều khiển) phải đi qua HTTPS, kể cả những thứ lẽ ra dùng giao thức khác.</li>
+      <li><b>Mạng không đáng tin.</b> Mạng của trung tâm có thể gián đoạn khi bảo trì. Thiết kế chạy offline với dữ liệu cục bộ, đã chọn ở <a href="c02.html">Chương 1.2</a>, giờ có thêm một lý do ở tầng mạng.</li>
+    </ul>
+    <p><b>Bài học.</b> Ràng buộc mạng của môi trường triển khai cần được hỏi ngay ở giai đoạn phân tích yêu cầu. Câu hỏi “kiosk có nhận được kết nối từ ngoài vào không?” nếu được trả lời muộn có thể buộc phải thiết kế lại toàn bộ cơ chế đồng bộ.</p>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Đánh giá cấu trúc mạng được khuyến nghị cho ứng dụng nhỏ như EAP v0.1: <b>một reverse proxy duy nhất tiếp xúc Internet, các thành phần còn lại chỉ nghe trên loopback hoặc mạng riêng, firewall chặn mặc định</b>.</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Bề mặt tấn công nhỏ: chỉ một process và hai port tiếp xúc Internet.</li>
+          <li>Hai lớp bảo vệ độc lập: firewall và địa chỉ bind.</li>
+          <li>TLS, file tĩnh, giới hạn kích thước được xử lý ở một nơi, ứng dụng đơn giản hơn.</li>
+          <li>Thêm instance ứng dụng hoặc tách thành phần sau này chỉ cần đổi cấu hình proxy.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Thêm một thành phần phải cấu hình và vận hành, với giới hạn mặc định có thể gây lỗi khó hiểu.</li>
+          <li>Ứng dụng không thấy trực tiếp địa chỉ client, phải cấu hình tin proxy đúng cách.</li>
+          <li>Proxy là một chặng thêm, và nếu chạy trên máy riêng thì là một SPOF mới.</li>
+          <li>Lỗi có thể đến từ proxy hoặc từ ứng dụng, nên chẩn đoán cần xem log ở cả hai nơi.</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>Một máy chủ duy nhất vẫn là SPOF; cấu trúc này giải quyết vấn đề bảo mật và tổ chức, không giải quyết tính sẵn sàng.</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Thấp: Nginx hoặc Caddy và firewall của hệ điều hành đều miễn phí, cấu hình trong vài giờ.</td></tr>
+        <tr><td>Độ phức tạp</td><td>Thấp, nhưng đòi hỏi hiểu các giới hạn mặc định của proxy.</td></tr>
+        <tr><td>Khả năng mở rộng quy mô</td><td>Tốt: reverse proxy là nơi tự nhiên để phân phối tải sang nhiều instance (Chương 4.7).</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Tốt nếu cấu hình proxy được lưu trong repository và review như code.</td></tr>
+        <tr><td>Khi nào không cần proxy riêng</td><td>Khi nền tảng triển khai (PaaS, load balancer của cloud) đã đảm nhận TLS và định tuyến. Khi đó các nguyên tắc vẫn giữ nguyên, chỉ là thành phần thực hiện khác.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 Reverse proxy riêng hay để ứng dụng nghe trực tiếp?</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Node.js nghe trực tiếp 443</th><th>Reverse proxy trước Node.js</th></tr></thead>
+      <tbody>
+        <tr><td>Số thành phần</td><td>Một</td><td>Hai</td></tr>
+        <tr><td>Xử lý TLS, chứng chỉ</td><td>Trong code ứng dụng</td><td>Ở proxy, ứng dụng không cần biết</td></tr>
+        <tr><td>Quyền hệ điều hành</td><td>Cần quyền nghe port dưới 1024</td><td>Ứng dụng chạy với quyền thường</td></tr>
+        <tr><td>Phục vụ file tĩnh</td><td>Tốn tài nguyên của event loop</td><td>Hiệu quả</td></tr>
+        <tr><td>Thêm instance</td><td>Phải thêm thành phần khác</td><td>Đổi cấu hình</td></tr>
+        <tr><td>Bảo vệ trước client chậm, request quá lớn</td><td>Phải tự làm</td><td>Có sẵn</td></tr>
+        <tr><td>Chẩn đoán</td><td>Một nơi để xem</td><td>Hai nơi, giới hạn ở hai lớp</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="opinion">
+      <p>Với ứng dụng production, gần như luôn nên có một thành phần đứng trước ứng dụng, dù đó là Nginx tự vận hành hay load balancer của nền tảng. Chi phí là một chút độ phức tạp cấu hình. Đổi lại là tách biệt rõ giữa những mối quan tâm của “cửa ngõ” và logic ứng dụng. Để ứng dụng nghe trực tiếp Internet chỉ hợp lý cho môi trường thử nghiệm hoặc công cụ nội bộ rất nhỏ.</p>
+    </aside>
+
+    <h3>7.2 Database nghe ở đâu?</h3>
+    <table>
+      <thead><tr><th>Phương án</th><th>Ai kết nối được</th><th>Rủi ro</th><th>Phù hợp khi</th></tr></thead>
+      <tbody>
+        <tr><td>Chỉ loopback</td><td>Process trên cùng máy</td><td>Thấp nhất</td><td>Ứng dụng và database cùng máy, như EAP v0.1</td></tr>
+        <tr><td>Mạng riêng, firewall chỉ cho máy ứng dụng</td><td>Các máy trong mạng riêng được phép</td><td>Thấp, nếu mạng riêng và firewall được quản lý tốt</td><td>Database trên máy riêng: bước tiếp theo của EAP</td></tr>
+        <tr><td>Địa chỉ công khai, firewall giới hạn IP</td><td>Các IP trong danh sách</td><td>Cao: một lỗi cấu hình firewall là lộ database ra Internet; dễ bị dò quét liên tục</td><td>Hầu như không bao giờ. Nếu cần truy cập từ xa để quản trị, dùng VPN hoặc đường hầm SSH</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.3 Ít request lớn hay nhiều request nhỏ?</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Nhiều request nhỏ</th><th>Ít request lớn (gộp dữ liệu)</th></tr></thead>
+      <tbody>
+        <tr><td>Tổng chi phí độ trễ</td><td>Cao nếu tuần tự: số request × RTT</td><td>Thấp</td></tr>
+        <tr><td>Lãng phí băng thông</td><td>Thấp: chỉ lấy thứ cần</td><td>Có thể cao: lấy cả thứ không dùng</td></tr>
+        <tr><td>Khả năng cache</td><td>Tốt: mỗi tài nguyên cache riêng</td><td>Kém hơn: một thay đổi nhỏ làm mất cache cả khối</td></tr>
+        <tr><td>Quan trọng khi</td><td>RTT nhỏ (cùng datacenter), dữ liệu lớn</td><td>RTT lớn (mạng di động, khác châu lục), dữ liệu nhỏ</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="context">
+      <p>Lựa chọn phụ thuộc vào đường truyền cụ thể. Giữa API và database trên cùng datacenter, 10 truy vấn nhỏ có thể hoàn toàn chấp nhận được. Giữa ứng dụng di động ở vùng sóng yếu và API, 10 request tuần tự có thể mất vài giây. Chương 1.7 sẽ bàn cách thiết kế API để client lấy đủ dữ liệu cho một màn hình trong ít request.</p>
+    </aside>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: Dùng <code>ping</code> để kết luận dịch vụ đang chạy</h3>
+    <p><b>Biểu hiện:</b> “ping được server nên server ổn”, hoặc “ping không được nên server chết”. <b>Vì sao sai:</b> ping dùng ICMP ở tầng Internet, không nói gì về process ở tầng ứng dụng. Nhiều mạng chặn ICMP, nên ping thất bại dù dịch vụ chạy bình thường.
+      <b>Hậu quả:</b> kết luận sai hướng điều tra. <b>Cách tránh:</b> kiểm tra đúng tầng cần kiểm tra: <code>nc -vz</code> cho port, <code>curl</code> tới endpoint health check cho ứng dụng.</p>
+
+    <h3>Sai lầm 2: Nhầm địa chỉ bind</h3>
+    <p><b>Biểu hiện:</b> chạy được trên laptop, deploy lên server thì client nhận connection refused; hoặc ngược lại, database nghe trên <code>0.0.0.0</code> mà không ai để ý. <b>Vì sao sai:</b> địa chỉ bind quyết định ai kết nối được tới process.
+      <b>Hậu quả:</b> dịch vụ không truy cập được, hoặc truy cập được từ nơi không nên. <b>Cách tránh:</b> đưa địa chỉ và port nghe vào cấu hình rõ ràng; kiểm tra bằng <code>ss -ltnp</code> sau khi deploy.</p>
+
+    <h3>Sai lầm 3: Mở port database hoặc công cụ quản trị ra Internet</h3>
+    <p><b>Biểu hiện:</b> mở 5432 hoặc trang quản trị database “để tiện kết nối từ máy nhà”. <b>Vì sao sai:</b> các dịch vụ phổ biến bị công cụ tự động dò quét liên tục trên toàn Internet. <b>Hậu quả:</b> bị dò mật khẩu, khai thác lỗ hổng, lộ dữ liệu.
+      <b>Cách tránh:</b> chỉ mở những gì người dùng cần; truy cập quản trị qua VPN hoặc đường hầm SSH.</p>
+
+    <h3>Sai lầm 4: Bỏ qua giới hạn của các chặng trung gian</h3>
+    <p><b>Biểu hiện:</b> tăng giới hạn upload hay timeout trong ứng dụng mà không kiểm tra proxy, load balancer. <b>Vì sao sai:</b> request bị chặn ở chặng có giới hạn chặt nhất. <b>Hậu quả:</b> lỗi 413, 502, 504 không thấy trong log ứng dụng, như câu chuyện mở đầu.
+      <b>Cách tránh:</b> khi đổi một giới hạn, liệt kê mọi chặng trên đường đi; đưa cấu hình proxy vào repository.</p>
+
+    <h3>Sai lầm 5: Tin header địa chỉ client mà không giới hạn nguồn</h3>
+    <p><b>Biểu hiện:</b> dùng <code>X-Forwarded-For</code> trực tiếp cho giới hạn tần suất hoặc kiểm toán. <b>Vì sao sai:</b> client tự đặt được header này. <b>Hậu quả:</b> giới hạn tần suất bị vượt qua, log ghi sai. <b>Cách tránh:</b> chỉ tin header từ proxy của mình (<code>trust proxy</code>), và không cho phép kết nối trực tiếp tới ứng dụng bỏ qua proxy.</p>
+
+    <h3>Sai lầm 6: Nhầm độ trễ với băng thông</h3>
+    <p><b>Biểu hiện:</b> “trang chậm, nâng cấp đường truyền lên 1 Gbps”, trong khi trang thực hiện 50 request tuần tự mỗi request vài KB. <b>Vì sao sai:</b> thời gian bị chi phối bởi số round trip, không bởi kích thước dữ liệu. <b>Hậu quả:</b> tốn tiền mà không cải thiện.
+      <b>Cách tránh:</b> đo trước: xem tab Network của DevTools, tách thời gian chờ và thời gian tải; giảm số round trip tuần tự trước khi nghĩ tới băng thông.</p>
+
+    <h3>Sai lầm 7: Định danh thiết bị hoặc người dùng bằng địa chỉ IP</h3>
+    <p><b>Biểu hiện:</b> phân quyền, giới hạn tần suất hoặc nhận diện thiết bị theo IP. <b>Vì sao sai:</b> NAT làm nhiều người dùng chung một IP; IP thay đổi theo mạng và thời gian. <b>Hậu quả:</b> chặn nhầm cả một văn phòng, hoặc nhận nhầm thiết bị.
+      <b>Cách tránh:</b> định danh bằng thông tin xác thực. IP chỉ dùng như một tín hiệu phụ (ví dụ giới hạn tần suất cho request chưa xác thực).</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Vì sao mạng được phân tầng? Liên hệ với nguyên lý che giấu thông tin ở Chương 1.3, và cho một ví dụ về lợi ích cụ thể của việc phân tầng.</li>
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Dải <code>10.0.4.0/22</code> chứa bao nhiêu địa chỉ, từ địa chỉ nào tới địa chỉ nào? Địa chỉ <code>10.0.7.200</code> có thuộc dải này không?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt connection refused và timeout: mỗi lỗi xảy ra ở đâu, nói lên điều gì, và bạn kiểm tra gì tiếp theo?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt latency, bandwidth và throughput. Tính thời gian tối thiểu để upload một file 20 MB qua đường upload 8 Mbps có RTT 40 ms, và cho biết yếu tố nào chi phối.</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao thiết bị nằm sau NAT không nhận được kết nối từ ngoài vào? Nêu ba quyết định kiến trúc đã gặp trong Chương 1.4 và 1.5 là hệ quả của điều này.</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Giải thích nguyên lý “giới hạn trên toàn bộ chuỗi phải nhất quán”. Với timeout, chặng ngoài nên chờ lâu hơn hay ngắn hơn chặng trong, và vì sao?</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Sau khi deploy EAP lên một máy chủ mới, trình duyệt tải được giao diện SPA nhưng mọi request <code>/api/</code> nhận <code>502 Bad Gateway</code>. Trên máy chủ, <code>ss -ltnp</code> cho thấy Node.js đang nghe ở <code>127.0.0.1:3001</code>. Phân tích và nêu cách sửa, kể cả cách để lỗi này không lặp lại.</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Một đồng nghiệp đề xuất cho tenant Nhật Bản: “Đặt database ở Tokyo theo yêu cầu khu vực dữ liệu, còn API vẫn chạy ở Singapore cùng mọi tenant khác cho dễ vận hành.” Đánh giá đề xuất này về mặt mạng.</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p>Phân tầng tách một bài toán lớn (truyền dữ liệu giữa hai ứng dụng bất kỳ qua nhiều mạng không đáng tin) thành các bài toán nhỏ. Mỗi tầng giải một bài toán, cung cấp dịch vụ cho tầng trên và che giấu cách nó làm. Đây đúng là nguyên lý che giấu thông tin: mỗi tầng là một module che giấu một quyết định thiết kế (cách truyền tín hiệu, cách định tuyến, cách đảm bảo tin cậy) phía sau một interface ổn định.</p>
+        <p>Ví dụ lợi ích: trình duyệt gửi cùng một request HTTP qua Wi-Fi, cáp quang hay 4G mà không thay đổi gì. Đổi công nghệ ở tầng liên kết không ảnh hưởng HTTP. Ngược lại, HTTP/3 thay tầng giao vận từ TCP sang QUIC, nhưng ý nghĩa của request HTTP (method, header, status) vẫn giữ nguyên.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <p><code>/22</code> để lại 32 − 22 = 10 bit cho máy: 2<sup>10</sup> = <b>1.024 địa chỉ</b>. 22 bit đầu gồm 16 bit của <code>10.0</code> và 6 bit đầu của octet thứ ba. Octet thứ ba thay đổi theo bước 2<sup>2</sup> = 4, nên dải là <code>10.0.4.0</code> tới <code>10.0.7.255</code>.</p>
+        <p><code>10.0.7.200</code> có octet thứ ba là 7, nằm trong 4–7, nên <b>thuộc</b> dải này.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <p><b>Connection refused:</b> gói yêu cầu kết nối đã tới máy đích, nhưng không có process nào nghe ở port đó (hoặc nghe trên địa chỉ khác), nên hệ điều hành của máy đích trả lời từ chối ngay. Nghĩa là đường mạng thông. Kiểm tra tiếp: process có đang chạy không, nghe đúng port và đúng địa chỉ bind không (<code>ss -ltnp</code>).</p>
+        <p><b>Timeout:</b> không nhận được phản hồi nào. Gói có thể bị firewall bỏ, không có đường đi, hoặc máy đích tắt. Kiểm tra tiếp: quy tắc firewall ở cả hai phía và trên đường đi, định tuyến, trạng thái máy đích.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p>Latency: thời gian để dữ liệu đi qua đường truyền (thường đo bằng RTT). Bandwidth: dung lượng tối đa của đường truyền. Throughput: lượng dữ liệu thực tế truyền được, không vượt bandwidth.</p>
+        <p>20 MB = 160 Mb. Với 8 Mbps: 160 / 8 = <b>20 giây</b> để truyền dữ liệu. Độ trễ thêm vào cỡ vài RTT (thiết lập kết nối, phản hồi), tức khoảng 0,1–0,2 giây. Tổng tối thiểu khoảng 20 giây, và <b>băng thông chi phối</b>. Thực tế còn lâu hơn vì thông lượng thường thấp hơn băng thông danh định.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p>Router NAT chỉ biết chuyển gói vào trong nếu gói đó khớp một ánh xạ được tạo khi máy bên trong mở kết nối ra. Kết nối mới từ ngoài vào không khớp ánh xạ nào, và router không biết chuyển nó cho máy nào bên trong, nên bỏ.</p>
+        <p>Ba quyết định là hệ quả: (1) server không thể tự kết nối tới trình duyệt, nên push trên web dùng kết nối do client mở (SSE, WebSocket); (2) webhook chỉ dùng được giữa các server có địa chỉ công khai, không dùng cho trình duyệt; (3) kiosk trong mạng trung tâm thương mại phải chủ động kéo dữ liệu về và mở kết nối điều khiển ra ngoài. Có thể kể thêm: WebRTC cần server chuyển tiếp khi không vượt được NAT.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <p>Một request đi qua nhiều chặng, mỗi chặng có giới hạn riêng (kích thước, timeout). Request bị chặn ở chặng có giới hạn chặt nhất. Nếu các giới hạn không được thiết kế cùng nhau, lỗi sẽ xuất hiện ở chặng bất ngờ nhất, thường với thông báo không liên quan gì tới nguyên nhân thật.</p>
+        <p>Với timeout, chặng <b>ngoài nên chờ lâu hơn</b> chặng trong một chút. Khi đó chặng trong hết giờ trước, dừng công việc của nó và trả về lỗi có ý nghĩa (ví dụ “database không phản hồi”). Nếu chặng ngoài hết giờ trước, nó trả lỗi chung chung cho client, trong khi chặng trong vẫn tiếp tục làm một việc mà không còn ai chờ kết quả. Đó là lãng phí tài nguyên, và có thể gây tác dụng phụ (ví dụ tài liệu vẫn được lưu dù người dùng đã thấy lỗi và upload lại).</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p><b>Phân tích:</b> SPA tải được nghĩa là Nginx, TLS và firewall đều hoạt động. 502 Bad Gateway do Nginx trả về khi không kết nối được hoặc nhận phản hồi không hợp lệ từ upstream. Nginx được cấu hình <code>proxy_pass http://127.0.0.1:3000</code>, nhưng Node.js nghe ở 3001. Nginx kết nối tới 3000, bị từ chối (connection refused), và trả 502. Log lỗi của Nginx sẽ ghi rõ lỗi kết nối tới upstream.</p>
+        <p><b>Sửa:</b> thống nhất port, hoặc đổi cấu hình Node.js về 3000, hoặc đổi <code>proxy_pass</code>. <b>Phòng lặp lại:</b> port là cấu hình, nên đưa vào biến môi trường được kiểm tra khi khởi động (Chương 1.3), và cấu hình Nginx dùng cùng một nguồn giá trị; lưu cấu hình Nginx trong repository; thêm bước kiểm tra sau deploy gọi <code>/api/health</code> qua Nginx, không gọi thẳng vào Node.js.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p><b>Về mạng:</b> RTT giữa Singapore và Tokyo khoảng vài chục ms trở lên. Một request API thực hiện nhiều truy vấn tuần tự (ví dụ 10–20 truy vấn) sẽ tốn thêm vài trăm ms tới hơn một giây chỉ cho round trip, trong khi cùng datacenter chỉ tốn vài ms. Các mẫu truy vấn đang chấp nhận được (N+1, transaction nhiều bước) sẽ trở thành vấn đề hiệu năng nghiêm trọng.
+          Transaction giữ khóa lâu hơn vì mỗi lệnh chờ một RTT. Kết nối giữa hai region cũng cần được mã hóa và có thể gián đoạn.</p>
+        <p><b>Về yêu cầu:</b> nếu yêu cầu là “dữ liệu lưu tại Nhật”, đề xuất đáp ứng về lưu trữ. Nhưng dữ liệu vẫn được xử lý ở Singapore. Cần kiểm tra yêu cầu thật của tenant có cho phép điều đó không.</p>
+        <p><b>Kết luận:</b> không nên. Phương án hợp lý hơn là đặt cả API (và nếu cần, cả xử lý tài liệu) ở cùng region với database của tenant, tức là triển khai theo region. Đánh đổi là độ phức tạp vận hành tăng. Đây là một quyết định khó đảo ngược, cần được thiết kế sớm (Chương 1.2), và sẽ được phân tích kỹ trong các phần về multi-tenant và hạ tầng.</p>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>EAP đã có 60 tenant. Database và ứng dụng cạnh tranh tài nguyên trên cùng máy chủ, nên đội quyết định chuyển PostgreSQL sang một máy chủ riêng trong cùng datacenter. Hai máy được nối qua mạng riêng <code>10.0.1.0/24</code>:</p>
+      <ul>
+        <li><b>app-1</b>: IP công khai <code>198.51.100.20</code>, IP riêng <code>10.0.1.10</code>. Chạy Nginx và Node.js API như Ví dụ 1.</li>
+        <li><b>db-1</b>: chỉ có IP riêng <code>10.0.1.20</code>. Chạy PostgreSQL.</li>
+      </ul>
+      <p>Đo trên mạng riêng: RTT giữa hai máy khoảng 0,4 ms. Trước đây, qua loopback, RTT khoảng 0,05 ms.</p>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Phần A: thiết kế cấu hình mạng cho hai máy.</li>
+        <li>Phần B: chẩn đoán ba sự cố xảy ra trong và sau quá trình chuyển đổi.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>db-1 không được truy cập được từ Internet trong bất kỳ trường hợp nào.</li>
+        <li>Đội vẫn cần truy cập db-1 để quản trị.</li>
+        <li>Không thêm thành phần hạ tầng mới ngoài hai máy này.</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li><b>A1.</b> Viết quy tắc firewall chiều vào cho cả hai máy (port, nguồn, lý do).</li>
+        <li><b>A2.</b> PostgreSQL cần nghe trên địa chỉ nào? Ngoài firewall, PostgreSQL có cơ chế nào giới hạn máy được phép kết nối? <code>DATABASE_URL</code> thay đổi thế nào?</li>
+        <li><b>A3.</b> Đội quản trị db-1 bằng cách nào khi db-1 không có IP công khai?</li>
+        <li><b>B1.</b> Sau khi đổi <code>DATABASE_URL</code>, API báo <code>connect ECONNREFUSED 10.0.1.20:5432</code>. Nguyên nhân có khả năng nhất?</li>
+        <li><b>B2.</b> Sửa xong B1, một đồng nghiệp “siết” firewall của db-1. Từ đó API báo <code>connect ETIMEDOUT 10.0.1.20:5432</code>. Nguyên nhân có khả năng nhất, và vì sao lỗi khác B1?</li>
+        <li><b>B3.</b> Mọi thứ hoạt động, nhưng trang “Danh sách tài liệu” chậm hơn trước khoảng 40 ms. Trang hiển thị 100 tài liệu, mỗi tài liệu kèm tên người upload. Hãy ước tính và giải thích con số 40 ms, rồi đề xuất cách sửa.</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2):</b> firewall db-1 chỉ cho phép 5432 từ <code>10.0.1.10</code>; phân biệt đúng nguyên nhân B1 (không nghe) và B2 (bị chặn).</li>
+        <li><b>Tốt (L3):</b> nêu được <code>listen_addresses</code> và <code>pg_hba.conf</code> như hai lớp kiểm soát của PostgreSQL; có cách quản trị db-1 không cần IP công khai; tính đúng B3 từ số round trip.</li>
+        <li><b>Xuất sắc (L4):</b> nhận ra bước chuyển này làm lộ ra những mẫu truy vấn trước đây vô hại (N+1), và đề xuất cách phát hiện chúng có hệ thống; nhận ra kết nối giữa hai máy giờ đi qua mạng nên cần xem xét mã hóa và timeout của kết nối database.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>Cấu hình mặc định của PostgreSQL nghe trên địa chỉ nào? Điều gì xảy ra khi máy khác kết nối tới một port mà không có process nào nghe trên giao diện đó?</li>
+        <li>B1 và B2 là cặp lỗi “refused” và “timeout” ở mục 3.1.</li>
+        <li>B3: đếm số truy vấn mà trang thực hiện. Mỗi truy vấn tuần tự tốn ít nhất một RTT. Chênh lệch RTT trước và sau là bao nhiêu?</li>
+        <li>Máy duy nhất có IP công khai có thể làm gì để giúp bạn tới được db-1?</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>A1. Firewall chiều vào.</b></p>
+      <table>
+        <thead><tr><th>Máy</th><th>Port</th><th>Nguồn</th><th>Lý do</th></tr></thead>
+        <tbody>
+          <tr><td>app-1</td><td>443, 80</td><td>Mọi nơi</td><td>Người dùng</td></tr>
+          <tr><td>app-1</td><td>22</td><td>IP của văn phòng hoặc VPN</td><td>Quản trị</td></tr>
+          <tr><td>db-1</td><td>5432</td><td>Chỉ <code>10.0.1.10/32</code></td><td>Chỉ API được kết nối database</td></tr>
+          <tr><td>db-1</td><td>22</td><td>Chỉ <code>10.0.1.10/32</code></td><td>Quản trị qua app-1 (xem A3)</td></tr>
+          <tr><td>Cả hai</td><td>Mọi port khác</td><td>Chặn</td><td>Mặc định chặn</td></tr>
+        </tbody>
+      </table>
+      <p>db-1 không có IP công khai, nên dù firewall sai cũng không bị truy cập trực tiếp từ Internet. Firewall là lớp bảo vệ thứ hai, ngăn các máy khác trong mạng riêng (nếu sau này có thêm) kết nối tới database.</p>
+      <p><b>A2. PostgreSQL.</b> Trong <code>postgresql.conf</code>, đổi <code>listen_addresses</code> từ giá trị mặc định <code>localhost</code> thành <code>10.0.1.20</code> (chỉ giao diện mạng riêng; không dùng <code>*</code> nếu không cần). Trong <code>pg_hba.conf</code>, chỉ cho phép người dùng database của ứng dụng kết nối từ <code>10.0.1.10/32</code>, với xác thực bằng mật khẩu băm (<code>scram-sha-256</code>).
+        Đây là lớp kiểm soát thứ ba, nằm trong chính PostgreSQL. <code>DATABASE_URL</code> đổi host từ <code>127.0.0.1</code> thành <code>10.0.1.20</code>. Vì <code>DATABASE_URL</code> là cấu hình (Chương 1.3), không cần sửa code. Nên cân nhắc bật TLS cho kết nối database, vì dữ liệu giờ đi qua mạng thay vì chỉ ở trong một máy.</p>
+      <p><b>A3. Quản trị db-1.</b> Dùng app-1 làm máy trung gian (bastion): SSH vào app-1, rồi từ đó SSH sang db-1. Với OpenSSH có thể làm trong một lệnh (<code>ssh -J</code>). Muốn dùng công cụ quản trị database trên laptop, mở đường hầm SSH chuyển tiếp một port cục bộ tới <code>10.0.1.20:5432</code> qua app-1.
+        <b>Đánh đổi:</b> app-1 trở thành điểm truy cập quản trị duy nhất, nên SSH trên app-1 phải được bảo vệ kỹ (chỉ dùng khóa, giới hạn IP). Khi hạ tầng lớn hơn, nên có VPN hoặc bastion riêng (Chương 6.16).</p>
+      <p><b>B1. ECONNREFUSED.</b> PostgreSQL trên db-1 vẫn nghe trên <code>localhost</code> theo mặc định. Gói tin từ app-1 tới được db-1 (đường mạng và firewall đều thông), nhưng không có process nào nghe ở <code>10.0.1.20:5432</code>, nên hệ điều hành của db-1 từ chối ngay. Sửa <code>listen_addresses</code> và khởi động lại PostgreSQL. Kiểm tra bằng <code>ss -ltnp</code> trên db-1.</p>
+      <p><b>B2. ETIMEDOUT.</b> Firewall mới trên db-1 đang bỏ gói tin tới 5432 từ app-1, có thể do quy tắc ghi sai nguồn (ví dụ dùng IP công khai của app-1 thay vì IP riêng), hoặc chặn mặc định mà chưa thêm quy tắc cho phép. Lỗi khác B1 vì firewall <em>bỏ</em> gói lặng lẽ thay vì từ chối, nên app-1 không nhận được gì và chỉ báo lỗi khi hết thời gian chờ. Kiểm tra bằng <code>nc -vz 10.0.1.20 5432</code> từ app-1 và xem quy tắc firewall.
+        Lưu ý: app có thể treo tới hết timeout kết nối cho mỗi request, nên phải đặt timeout kết nối database hợp lý trong cấu hình pool.</p>
+      <p><b>B3. Chậm thêm 40 ms.</b> Trang thực hiện 1 truy vấn lấy danh sách và 100 truy vấn lấy tên người upload, mỗi tài liệu một truy vấn: tổng 101 truy vấn tuần tự, đây là mẫu N+1. Chênh lệch RTT là 0,4 − 0,05 = 0,35 ms mỗi truy vấn. 101 × 0,35 ≈ <b>35 ms</b>, cộng thêm chi phí xử lý cho mỗi truy vấn, khớp với khoảng 40 ms quan sát được.
+        Trước đây, qua loopback, 101 truy vấn chỉ tốn khoảng 5 ms nên không ai để ý. <b>Sửa:</b> lấy tên người upload bằng JOIN trong cùng truy vấn, hoặc một truy vấn <code>WHERE id IN (...)</code> cho mọi người upload. Tổng còn 1–2 truy vấn. Chương 2.5 và 2.7 sẽ bàn về truy vấn và tối ưu.
+        <b>Phát hiện có hệ thống:</b> ghi log số truy vấn trên mỗi request và cảnh báo khi vượt ngưỡng; kiểm tra số truy vấn trong test của những endpoint quan trọng. Bài học chung: thay đổi khoảng cách mạng giữa các thành phần làm lộ ra những mẫu truy cập trước đây vô hại.</p>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li>Mạng được <b>phân tầng</b> để mỗi tầng giải một bài toán và che giấu chi tiết của nó. Internet chạy theo mô hình TCP/IP 4 tầng. OSI 7 tầng là mô hình tham chiếu, vẫn dùng trong thuật ngữ L4/L7. Dữ liệu được đóng gói khi đi xuống và mở gói khi đi lên.</li>
+      <li>Mỗi tầng hỏng theo một cách khác nhau. <b>Connection refused</b> nghĩa là tới được máy nhưng không ai nghe port. <b>Timeout</b> nghĩa là gói bị chặn hoặc không có đường. Hãy xác định request đã đi tới đâu trước khi đoán nó hỏng ở đâu.</li>
+      <li>CIDR mô tả dải địa chỉ (<code>/24</code> = 256 địa chỉ). Địa chỉ private không định tuyến trên Internet. Bind vào <code>127.0.0.1</code> chỉ nhận kết nối từ cùng máy, bind vào <code>0.0.0.0</code> nhận từ mọi giao diện. <b>NAT</b> làm thiết bị bên trong chỉ có thể kết nối ra, là nguồn gốc của nhiều quyết định client-server.</li>
+      <li>Port đưa dữ liệu tới đúng process. Kết nối TCP được định danh bằng bộ bốn địa chỉ và port, nên một port phục vụ được nhiều kết nối.</li>
+      <li><b>TCP</b> là luồng byte tin cậy, đúng thứ tự, không giữ ranh giới thông điệp. <b>UDP</b> là datagram không đảm bảo, dùng khi chờ dữ liệu cũ vô ích. QUIC xây độ tin cậy trên UDP.</li>
+      <li>Thời gian ≈ độ trễ + kích thước / thông lượng. Request nhỏ bị chi phối bởi độ trễ và số round trip, file lớn bởi băng thông. Ánh sáng đặt giới hạn vật lý cho độ trễ. Biết bậc độ lớn để định hướng, đo số thật để quyết định.</li>
+      <li>Firewall chặn mặc định và chỉ mở những gì cần. <b>Reverse proxy</b> đảm nhận TLS, định tuyến, file tĩnh và giới hạn. Mỗi chặng có giới hạn riêng, và giới hạn trên toàn chuỗi phải nhất quán. Chỉ tin header địa chỉ client do proxy của chính mình thêm vào.</li>
+    </ul>
+    <p><b>Chương tiếp theo:</b> <a href="c06.html">1.6 HTTP, HTTPS, DNS, TCP/IP, TLS</a>. Chương này đã chỉ ra các tầng và các chặng. Chương 1.6 đi vào chi tiết những gì xảy ra từ lúc gõ URL tới lúc nhận phản hồi: phân giải tên miền, thiết lập kết nối TCP, bắt tay TLS, ngữ nghĩa của HTTP, và cách câu trả lời của chatbot được stream tới trình duyệt.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>James F. Kurose, Keith W. Ross — <i>Computer Networking: A Top-Down Approach</i>, Pearson. Các chương về tầng giao vận, tầng mạng và NAT.</li>
+      <li>Ilya Grigorik — <i>High Performance Browser Networking</i>, O'Reilly, 2013, chương 1 (Primer on Latency and Bandwidth) và chương 2 (Building Blocks of TCP). <a href="https://hpbn.co/">hpbn.co</a></li>
+      <li>IETF RFC 1122 — <i>Requirements for Internet Hosts — Communication Layers</i>, 1989.</li>
+      <li>IETF RFC 791 (IPv4), RFC 8200 (IPv6), RFC 4632 (CIDR), RFC 1918 (Address Allocation for Private Internets), RFC 5737 (IPv4 Address Blocks Reserved for Documentation).</li>
+      <li>IETF RFC 9293 (TCP), RFC 768 (UDP), RFC 9000 (QUIC).</li>
+      <li>IETF RFC 7239 — <i>Forwarded HTTP Extension</i>.</li>
+      <li>Nginx Documentation — module <code>ngx_http_core_module</code> (<code>client_max_body_size</code>) và <code>ngx_http_proxy_module</code> (<code>proxy_read_timeout</code>, <code>proxy_buffering</code>). <a href="https://nginx.org/en/docs/">nginx.org/en/docs</a></li>
+      <li>Express Documentation — “Express behind proxies”. <a href="https://expressjs.com/en/guide/behind-proxies.html">expressjs.com/en/guide/behind-proxies.html</a></li>
+      <li>PostgreSQL Documentation — “Connections and Authentication” (<code>listen_addresses</code>) và “The pg_hba.conf File”. <a href="https://www.postgresql.org/docs/">postgresql.org/docs</a></li>
+      <li>Jeff Dean — “Designs, Lessons and Advice from Building Large Distributed Systems” (LADIS 2009), nguồn của bảng “Numbers Everyone Should Know”; Peter Norvig — “Teach Yourself Programming in Ten Years” (bảng độ trễ).</li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

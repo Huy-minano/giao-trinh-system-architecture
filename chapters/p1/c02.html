@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.2 · Software Development Lifecycle — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.2">
+<article id="content" class="doc">
+
+  <h1>Chương 1.2 · Software Development Lifecycle</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Thời lượng ước tính: 3–4 giờ · Tiên quyết: <a href="c01.html">1.1 Tổng quan về Software Engineering</a></p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Mô tả được các hoạt động của vòng đời phát triển phần mềm và đầu ra của từng hoạt động, đồng thời giải thích vì sao “giai đoạn” là hoạt động chứ không nhất thiết là khoảng thời gian. <span class="level-tag">L1</span></li>
+      <li>So sánh Waterfall, V-Model, Iterative-Incremental, Spiral, Scrum, Kanban và XP theo điều kiện phù hợp, thay vì theo “cái nào hiện đại hơn”. <span class="level-tag">L2</span></li>
+      <li>Xác định quyết định kiến trúc nào cần đưa ra sớm và quyết định nào nên trì hoãn, dựa trên chi phí đảo ngược và rủi ro. <span class="level-tag">L3</span></li>
+      <li>Giải thích vai trò của kiểm thử trong vòng đời: verification và validation, test pyramid, và lập luận về chi phí phát hiện lỗi muộn (kể cả giới hạn của lập luận đó). <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Giải thích DevOps qua khái niệm vòng phản hồi, và chỉ ra vòng phản hồi nào cần rút ngắn cho một rủi ro cụ thể. <span class="level-tag">L2</span></li>
+      <li>Viết được một Definition of Done có chứa yêu cầu phi chức năng. <span class="level-tag">L3</span></li>
+      <li>Lập được kế hoạch phát triển ban đầu cho một hệ thống: chọn mô hình quy trình, xác định MVP, rủi ro cần xử lý sớm, spike và walking skeleton, kèm lý do. <span class="level-tag">L3</span> <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Mô hình quy trình quyết định <em>khi nào</em> bạn phát hiện mình đã sai. Kiến trúc quyết định <em>tốn bao nhiêu</em> để sửa cái sai đó.</p>
+
+    <h3>Hai đội, một sản phẩm</h3>
+    <p>Hai đội cùng xây phiên bản đầu của Enterprise AI Platform.</p>
+    <p><b>Đội A</b> dành ba tháng viết đặc tả chi tiết và thiết kế đầy đủ, rồi bắt đầu code. Tháng thứ tư, khi chạy thử với tài liệu thật của khách hàng, họ phát hiện hai điều: một nửa số file PDF là bản scan không có text,
+      và câu trả lời của LLM mất trung bình 8 giây, quá chậm so với kỳ vọng. Cả hai phát hiện đều làm lung lay thiết kế. Bản đặc tả ba tháng phải viết lại một phần lớn.</p>
+    <p><b>Đội B</b> dựng trong hai tuần đầu một phiên bản “xương sống”: đăng nhập, upload một file, hỏi một câu và nhận câu trả lời, chạy trên môi trường staging. Ngay tuần thứ hai, họ gặp đúng hai vấn đề trên và điều chỉnh sớm.
+      Nhưng đội B mắc một lỗi khác: vì “làm nhanh, sửa sau”, họ không nghĩ tới việc dữ liệu của các doanh nghiệp phải được cách ly. Tháng thứ ba, khi khách hàng thứ hai được thêm vào, họ phải thiết kế lại toàn bộ mô hình dữ liệu và kiểm tra lại mọi truy vấn.</p>
+    <p>Đội A học quá muộn những điều chỉ có thể học bằng cách chạy thử. Đội B trì hoãn một quyết định lẽ ra phải đưa ra từ đầu, vì nó rất đắt để thay đổi về sau. Chương này giúp bạn tránh <em>cả hai</em> sai lầm.</p>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>Chương 1.1 cho thấy phần mềm phải sống và thay đổi theo thời gian. Chương này mô tả cách quá trình tạo ra và thay đổi phần mềm được tổ chức, và quan trọng hơn với một architect: <b>quyết định kiến trúc nằm ở đâu trong quá trình đó</b>.
+      Các phần sau của giáo trình đều giả định bạn làm việc theo cách lặp, với vòng phản hồi ngắn. Phần VII sẽ quay lại chủ đề này ở mức sâu hơn: quy trình ra quyết định, ADR, review.</p>
+
+    <h3>Vấn đề mà chương này giải quyết</h3>
+    <p>Nhiều developer xem quy trình là việc của project manager và kiến trúc là việc của architect. Thực tế, hai thứ gắn chặt với nhau. Quy trình xác định thời điểm có thông tin mới. Kiến trúc xác định quyết định nào có thể thay đổi rẻ khi thông tin mới tới.
+      Một architect không hiểu quy trình sẽ ra quyết định sai thời điểm: quá sớm (khi chưa đủ thông tin) hoặc quá muộn (khi thay đổi đã quá đắt).</p>
+
+    <h3>Liên hệ với các chương đã học</h3>
+    <p>Chương 1.1 giới thiệu <b>vòng phản hồi</b> và <b>đánh đổi</b>. Ở đây, cả vòng đời phát triển được nhìn như một hệ thống các vòng phản hồi: từ vài giây (trình biên dịch báo lỗi) tới vài tuần (người dùng thật phản hồi).
+      Khái niệm <b>độ phức tạp cốt lõi</b> cũng trở lại: phần lớn rủi ro dự án nằm ở những chỗ ta chưa hiểu hết độ phức tạp cốt lõi của bài toán, như PDF scan hay độ trễ của LLM.</p>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 Vòng đời phát triển phần mềm: hoạt động, không phải lịch</h3>
+      <aside class="callout" data-kind="term" data-term="Software Development Lifecycle (SDLC)" data-vi="Vòng đời phát triển phần mềm">
+        <p><strong>Vòng đời phát triển phần mềm (Software Development Lifecycle, SDLC)</strong> — tập các hoạt động mà một sản phẩm phần mềm trải qua, từ khi hình thành yêu cầu tới khi ngừng sử dụng: phân tích yêu cầu, thiết kế, hiện thực, kiểm thử, phát hành, vận hành và bảo trì.</p>
+      </aside>
+      <p>Tiêu chuẩn quốc tế ISO/IEC/IEEE 12207 mô tả chi tiết các quy trình trong vòng đời phần mềm. Với mục đích của giáo trình, sáu hoạt động sau là đủ:</p>
+      <table>
+        <thead><tr><th style="width:20%">Hoạt động</th><th>Câu hỏi trả lời</th><th>Đầu ra điển hình</th><th style="width:22%">Liên quan kiến trúc</th></tr></thead>
+        <tbody>
+          <tr><td>Phân tích yêu cầu</td><td>Xây cái gì, cho ai, vì sao? Ràng buộc là gì?</td><td>User story, use case, yêu cầu phi chức năng, phạm vi và non-goals</td><td>Xác định architectural driver (Chương 3.3)</td></tr>
+          <tr><td>Thiết kế</td><td>Xây như thế nào?</td><td>Kiến trúc, quyết định (ADR), thiết kế API, schema, sơ đồ</td><td>Trực tiếp</td></tr>
+          <tr><td>Hiện thực</td><td>Viết ra</td><td>Code, test tự động, cấu hình</td><td>Kiến trúc được hiện thực hoặc bị xói mòn ở đây</td></tr>
+          <tr><td>Kiểm thử</td><td>Có đúng không? Có đúng thứ người dùng cần không?</td><td>Kết quả test, báo cáo lỗi, số liệu hiệu năng</td><td>Kiểm chứng thuộc tính chất lượng</td></tr>
+          <tr><td>Phát hành</td><td>Đưa tới người dùng thế nào?</td><td>Artifact, release note, kế hoạch rollback</td><td>Chiến lược deploy, migration (Chương 2.13, 6.15)</td></tr>
+          <tr><td>Vận hành và bảo trì</td><td>Nó có chạy tốt không? Cần thay đổi gì?</td><td>Metric, log, sự cố, yêu cầu mới</td><td>Nguồn phản hồi quan trọng nhất cho kiến trúc</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="principle">
+        <p><b>Các “giai đoạn” của SDLC là các hoạt động, không nhất thiết là các khoảng thời gian nối tiếp.</b> Trong một ngày, một developer có thể phân tích yêu cầu của một story, thiết kế một interface, viết code, viết test và deploy.
+          Điều phân biệt các mô hình quy trình là <em>thứ tự</em>, <em>kích thước lô</em> (làm bao nhiêu việc trước khi chuyển sang hoạt động tiếp theo) và <em>nhịp lặp</em> của các hoạt động đó.
+          <br><b>Ngoại lệ:</b> một số hoạt động có ràng buộc thời gian vật lý thật, như sản xuất phần cứng, phê duyệt pháp lý hay hợp đồng. Khi đó chúng buộc phải là các mốc thời gian riêng biệt.</p>
+      </aside>
+      <aside class="callout" data-kind="foundation">
+        <p>Vận hành và bảo trì thường chiếm phần lớn tổng chi phí vòng đời của một hệ thống sống lâu. Nhiều nghiên cứu đã đưa ra tỉ lệ cụ thể, và các con số khác nhau tùy nghiên cứu và loại hệ thống. Kết luận chung vẫn đứng vững: <b>hệ thống được viết một lần nhưng được đọc, sửa và vận hành trong nhiều năm</b>.
+          Đó là lý do khả năng bảo trì là mối quan tâm kiến trúc hàng đầu, không phải chuyện “làm đẹp code”.</p>
+      </aside>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 Các mô hình quy trình và điều kiện phù hợp</h3>
+
+      <h4>Waterfall (tuần tự)</h4>
+      <aside class="callout" data-kind="term" data-term="Waterfall" data-vi="Mô hình thác nước">
+        <p><strong>Mô hình thác nước (Waterfall)</strong> — mô hình trong đó các hoạt động được thực hiện tuần tự cho toàn bộ hệ thống: hoàn tất yêu cầu, rồi thiết kế, rồi hiện thực, rồi kiểm thử, rồi phát hành.</p>
+      </aside>
+      <p>Mô hình này thường được gắn với bài báo năm 1970 của Winston Royce, “Managing the Development of Large Software Systems”. Điều trớ trêu là chính Royce, ngay trong bài báo đó, mô tả cách làm tuần tự thuần túy là <em>rủi ro</em>,
+        vì kiểm thử ở cuối là lúc đầu tiên hệ thống được trải nghiệm như một tổng thể. Ông đề xuất bổ sung các vòng lặp, làm prototype và cho khách hàng tham gia. Waterfall “thuần” ra đời phần lớn do người đọc chỉ lấy hình vẽ đầu tiên.</p>
+      <p><b>Khi nào phù hợp:</b> yêu cầu ổn định và hiểu rõ; chi phí lặp lại rất cao (phần mềm gắn với phần cứng sản xuất hàng loạt); hợp đồng phạm vi cố định; lĩnh vực có quy định yêu cầu hồ sơ đầy đủ trước khi triển khai.
+        <b>Rủi ro chính:</b> phản hồi thật đầu tiên đến rất muộn; rủi ro tích hợp dồn về cuối.</p>
+
+      <h4>V-Model</h4>
+      <p>V-Model là biến thể của Waterfall, trong đó mỗi hoạt động phát triển được ghép với một mức kiểm thử tương ứng: yêu cầu ↔ kiểm thử chấp nhận, thiết kế hệ thống ↔ kiểm thử hệ thống, thiết kế chi tiết ↔ kiểm thử tích hợp, code ↔ unit test.
+        Mô hình này nhấn mạnh rằng kế hoạch kiểm thử được viết <em>cùng lúc</em> với đặc tả, không đợi tới cuối. V-Model thường gặp trong những lĩnh vực yêu cầu truy vết chặt từ yêu cầu tới kiểm thử, như ô tô hay thiết bị y tế.</p>
+
+      <h4>Iterative và Incremental (lặp và tăng dần)</h4>
+      <aside class="callout" data-kind="term" data-term="Iterative and Incremental Development" data-vi="Phát triển lặp và tăng dần">
+        <p><strong>Phát triển lặp và tăng dần (Iterative and Incremental Development)</strong> — hệ thống được xây qua nhiều vòng ngắn. Mỗi vòng đi qua đủ các hoạt động (yêu cầu → thiết kế → code → kiểm thử) cho một phần nhỏ, và kết quả mỗi vòng là một phần hệ thống chạy được.</p>
+      </aside>
+      <p>“Lặp” (iterative) nghĩa là quay lại cải tiến cái đã làm. “Tăng dần” (incremental) nghĩa là thêm từng phần mới. Hai ý thường đi cùng nhau nhưng khác nhau: bạn có thể tăng dần mà không lặp (xây từng module, mỗi module làm một lần) hoặc lặp mà không tăng dần (làm lại cùng một prototype nhiều lần).</p>
+
+      <h4>Spiral (xoắn ốc)</h4>
+      <p>Barry Boehm đề xuất mô hình xoắn ốc năm 1988. Đặc điểm cốt lõi: mỗi vòng xoắn bắt đầu bằng việc <b>xác định và xử lý rủi ro lớn nhất</b> còn lại, thường bằng prototype hoặc phân tích, trước khi đầu tư thêm. Đây là mô hình đầu tiên lấy <em>rủi ro</em> làm động lực của quy trình.
+        Ý tưởng này sẽ quay lại trong mục 3.3 dưới dạng “kiến trúc dẫn dắt bởi rủi ro”.</p>
+
+      <h4>Agile, Scrum, Kanban và XP</h4>
+      <p><b>Agile Manifesto</b> (2001) nêu bốn giá trị: cá nhân và tương tác hơn quy trình và công cụ; phần mềm chạy được hơn tài liệu đầy đủ; cộng tác với khách hàng hơn đàm phán hợp đồng; phản hồi với thay đổi hơn bám theo kế hoạch.
+        Câu quan trọng thường bị bỏ quên nằm ở cuối: các mục bên phải vẫn có giá trị, chỉ là các mục bên trái được coi trọng <em>hơn</em>. Agile không phủ nhận tài liệu hay kế hoạch.</p>
+      <ul>
+        <li><b>Scrum</b> (theo Scrum Guide 2020): làm việc theo Sprint có độ dài cố định, tối đa một tháng. Ba trách nhiệm: Product Owner, Scrum Master, Developers. Các sự kiện: Sprint Planning, Daily Scrum, Sprint Review, Sprint Retrospective.
+          Các artifact: Product Backlog, Sprint Backlog, Increment. Mỗi artifact gắn với một cam kết: Product Goal, Sprint Goal, Definition of Done. Scrum không định nghĩa vai trò architect. Trách nhiệm về “làm thế nào” thuộc về Developers.</li>
+        <li><b>Kanban</b> (trong phát triển phần mềm, được David J. Anderson hệ thống hóa): không có vòng lặp cố định. Công việc chảy liên tục qua các cột trạng thái. Cơ chế cốt lõi là <b>giới hạn số việc đang làm</b> (WIP limit).
+          Lý do: theo định luật Little, thời gian trung bình một việc nằm trong hệ thống bằng số việc đang làm chia cho thông lượng. Bớt việc dở dang thì mỗi việc xong nhanh hơn. Định luật này sẽ quay lại ở Chương 4.4 khi ước lượng tải hệ thống.</li>
+        <li><b>Extreme Programming (XP)</b> (Kent Beck, cuối thập niên 1990): tập trung vào thực hành kỹ thuật, gồm test-driven development, pair programming, continuous integration, refactoring liên tục, phát hành nhỏ và thiết kế đơn giản. Nhiều đội dùng Scrum để tổ chức công việc và XP để đảm bảo chất lượng kỹ thuật.</li>
+      </ul>
+
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm 1:</b> “Agile nghĩa là không cần thiết kế, không cần tài liệu, không cần kế hoạch.” <b>Thực tế:</b> Agile dịch chuyển thiết kế, tài liệu và kế hoạch thành các hoạt động <em>liên tục và vừa đủ</em> thay vì làm một lần ở đầu. Nó không xóa bỏ chúng.
+          <b>Hệ quả nếu hiểu sai:</b> quyết định khó đảo ngược (như mô hình cách ly tenant) bị đưa ra ngẫu nhiên, như đội B ở phần mở đầu.</p>
+        <p><b>Hiểu nhầm 2:</b> “Scrum chính là Agile.” <b>Thực tế:</b> Scrum là một khung làm việc theo tinh thần Agile. Kanban và XP cũng vậy. Một đội có đủ các nghi thức Scrum vẫn có thể không Agile, ví dụ khi mọi Sprint chỉ là một mini-waterfall không có phản hồi từ người dùng thật.</p>
+      </aside>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 Kiến trúc nằm ở đâu trong vòng đời?</h3>
+      <p>Có ba quan điểm chính về thời điểm làm kiến trúc.</p>
+      <dl class="concept-grid">
+        <dt>Big Design Up Front (BDUF)</dt>
+        <dd>Thiết kế toàn bộ kiến trúc trước khi code. Ưu điểm: quyết định nhất quán, có tầm nhìn tổng thể. Nhược điểm: quyết định đưa ra khi thông tin ít nhất, và thiết kế dễ sai ở những chỗ chưa thể biết trước.</dd>
+        <dt>Emergent design</dt>
+        <dd>Kiến trúc tự “nổi lên” qua refactoring liên tục, không thiết kế trước. Ưu điểm: không đầu tư vào thứ chưa cần (nguyên tắc YAGNI của XP). Nhược điểm: những quyết định khó đảo ngược bị đưa ra ngầm, và refactoring không đủ rẻ để sửa chúng.</dd>
+        <dt>Just enough, dẫn dắt bởi rủi ro</dt>
+        <dd>George Fairbanks, trong <i>Just Enough Software Architecture</i>, đề xuất: lượng công sức dành cho kiến trúc nên <b>tỉ lệ với rủi ro</b>. Ở đâu rủi ro kỹ thuật cao thì thiết kế kỹ. Ở đâu rủi ro thấp thì để thiết kế phát triển dần.</dd>
+      </dl>
+      <aside class="callout" data-kind="principle">
+        <p><b>Quyết định càng khó đảo ngược thì càng phải được đưa ra sớm và cẩn thận. Quyết định dễ đảo ngược nên được trì hoãn tới khi có thêm thông tin.</b>
+          Lý do: giá trị của việc chờ đợi là thông tin mới, còn chi phí của việc chờ đợi là những thứ được xây trên một giả định chưa chắc chắn. Với quyết định dễ đảo ngược, chi phí chờ thấp. Với quyết định khó đảo ngược, mỗi ngày chờ là thêm code phụ thuộc vào một giả định sai.
+          <br><b>Ngoại lệ:</b> khi một quyết định khó đảo ngược nhưng <em>chưa thể</em> có đủ thông tin, hãy đầu tư vào việc làm nó dễ đảo ngược hơn. Ví dụ: đặt nhà cung cấp LLM sau một interface (Chương 1.1, mục 7.1). Chương 7.1 sẽ phát triển ý này thành khái niệm “one-way door / two-way door” và “last responsible moment”.</p>
+      </aside>
+      <p>Áp dụng cho EAP v0.1:</p>
+      <table>
+        <thead><tr><th>Quyết định</th><th>Độ khó đảo ngược</th><th>Thời điểm nên quyết</th><th>Lý do</th></tr></thead>
+        <tbody>
+          <tr><td>Mô hình cách ly dữ liệu giữa các tenant</td><td>Rất khó: chạm mọi bảng, mọi truy vấn</td><td>Ngay từ đầu</td><td>Sửa sau = kiểm tra lại toàn bộ code và di chuyển dữ liệu; rủi ro rò rỉ là rủi ro kinh doanh</td></tr>
+          <tr><td>Khu vực địa lý lưu dữ liệu</td><td>Khó</td><td>Ngay từ đầu</td><td>Ràng buộc pháp lý và hợp đồng; di chuyển dữ liệu tốn kém</td></tr>
+          <tr><td>Nhà cung cấp LLM</td><td>Dễ nếu có interface</td><td>Trì hoãn được, nhưng tạo interface từ đầu</td><td>Giá và chất lượng model thay đổi nhanh</td></tr>
+          <tr><td>Message broker cụ thể</td><td>Trung bình</td><td>Khi thật sự cần xử lý bất đồng bộ</td><td>v0.1 chưa cần; chọn sớm là chọn khi thiếu thông tin</td></tr>
+          <tr><td>Framework frontend</td><td>Khó nhưng ít rủi ro</td><td>Đầu dự án, theo năng lực đội</td><td>Đội đã thạo Vue; đổi không mang lại giá trị</td></tr>
+        </tbody>
+      </table>
+
+      <h4>Hai công cụ để học sớm: spike và walking skeleton</h4>
+      <aside class="callout" data-kind="term" data-term="Spike" data-vi="Thử nghiệm kỹ thuật có giới hạn thời gian">
+        <p><strong>Spike</strong> — một thử nghiệm kỹ thuật nhỏ, có giới hạn thời gian, nhằm trả lời một câu hỏi cụ thể hoặc giảm một rủi ro cụ thể. Code của spike thường bị bỏ đi. Sản phẩm thật của spike là <em>câu trả lời</em>.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Walking Skeleton" data-vi="Bộ xương chạy được">
+        <p><strong>Walking skeleton</strong> — một phiên bản cực nhỏ của hệ thống thực hiện được một chức năng đầu-cuối đơn giản, đi qua tất cả các thành phần kiến trúc chính và được deploy lên một môi trường thật. Thuật ngữ được Alistair Cockburn phổ biến, và được Freeman và Pryce dùng làm điểm xuất phát trong <i>Growing Object-Oriented Software, Guided by Tests</i>.</p>
+      </aside>
+      <p>Spike trả lời câu hỏi “có làm được không, và tốn bao nhiêu?”. Walking skeleton trả lời câu hỏi “các phần có nối được với nhau không, và quy trình đưa code lên môi trường thật có chạy không?”.
+        Walking skeleton khác prototype: nó không bị bỏ đi mà là bộ khung để mọi tính năng sau gắn vào. Vì vậy nó phải được làm với chất lượng production, chỉ là có rất ít chức năng.</p>
+
+      <h4>Ai chịu trách nhiệm về kiến trúc?</h4>
+      <p>Không có câu trả lời duy nhất. Một số tổ chức có architect riêng. Một số giao cho tech lead. Một số để cả đội cùng quyết định. Điều quan trọng không phải mô hình nào, mà là <b>quyền quyết định phải rõ ràng</b>:
+        ai được quyết định, ai phải được hỏi ý kiến, ai cần được thông báo. Khi không rõ, quyết định kiến trúc vẫn được đưa ra, chỉ là do người viết code đầu tiên, một cách ngầm định.</p>
+      <aside class="callout" data-kind="opinion">
+        <p>Với đội nhỏ như EAP (6 người), mô hình hiệu quả thường là: mọi người đều được đề xuất và phản biện, một người (tech lead hoặc architect) chịu trách nhiệm cuối cùng và đảm bảo quyết định được ghi lại.
+          Khi đội lớn lên thành nhiều team, cấu trúc team bắt đầu ảnh hưởng trực tiếp tới kiến trúc theo định luật Conway (Chương 3.1). Khi đó, quyền quyết định kiến trúc cần được thiết kế cẩn thận như chính kiến trúc.</p>
+      </aside>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 Kiểm thử trong vòng đời</h3>
+      <h4>Verification và validation</h4>
+      <aside class="callout" data-kind="term" data-term="Verification and Validation" data-vi="Kiểm chứng và thẩm định">
+        <p><strong>Kiểm chứng (Verification)</strong> — kiểm tra sản phẩm có đúng với đặc tả không: “chúng ta có xây sản phẩm <em>đúng cách</em> không?”. <strong>Thẩm định (Validation)</strong> — kiểm tra sản phẩm có đáp ứng nhu cầu thật không: “chúng ta có xây <em>đúng sản phẩm</em> không?”. Cách diễn đạt này thường được gắn với Barry Boehm.</p>
+      </aside>
+      <p>Phần lớn test tự động là kiểm chứng. Thẩm định cần người dùng thật hoặc dữ liệu thật: demo, beta, số liệu sử dụng. Đội A ở phần mở đầu có thể đạt 100% kiểm chứng (code đúng với đặc tả) mà vẫn thất bại ở thẩm định (đặc tả không tính tới PDF scan).
+        Với hệ thống AI, thẩm định càng quan trọng hơn: câu trả lời “đúng định dạng” vẫn có thể vô ích. Đó là lý do có Chương 8.18 về đánh giá hệ thống AI.</p>
+
+      <h4>Test pyramid và các hình dạng khác</h4>
+      <p>Mike Cohn phổ biến mô hình <b>test pyramid</b> trong <i>Succeeding with Agile</i> (2009). Mô hình gồm nhiều unit test ở đáy, ít integration test hơn ở giữa, rất ít end-to-end test qua giao diện ở đỉnh. Lý do của hình dạng này:</p>
+      <table>
+        <thead><tr><th>Loại test</th><th>Tốc độ</th><th>Độ ổn định</th><th>Khi fail, bạn biết gì</th><th>Phát hiện được</th></tr></thead>
+        <tbody>
+          <tr><td>Unit</td><td>Mili giây</td><td>Rất ổn định</td><td>Chính xác hàm nào sai</td><td>Lỗi logic cục bộ</td></tr>
+          <tr><td>Integration</td><td>Giây</td><td>Khá ổn định</td><td>Chỗ nối nào sai</td><td>Lỗi giữa code và database, giữa các module</td></tr>
+          <tr><td>End-to-end</td><td>Giây tới phút</td><td>Dễ chập chờn (flaky)</td><td>“Có gì đó sai” trong cả luồng</td><td>Lỗi cấu hình, lỗi tích hợp toàn hệ thống</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="context">
+        <p>Test pyramid là một gợi ý, không phải định luật. Với frontend, Kent C. Dodds đề xuất hình dạng “testing trophy”, nhấn mạnh integration test, vì phần lớn lỗi của UI nằm ở cách các component phối hợp chứ không nằm trong từng hàm.
+          Với backend có ít logic nhưng nhiều tích hợp (gọi database, gọi dịch vụ ngoài), integration test thường cho giá trị cao hơn unit test.
+          Anti-pattern rõ ràng nhất là <b>“ice-cream cone”</b>: hầu hết là test thủ công và end-to-end, rất ít test nhanh. Cấu hình này làm vòng phản hồi chậm và đắt.</p>
+      </aside>
+
+      <h4>Chi phí của việc phát hiện lỗi muộn</h4>
+      <p>Một lập luận phổ biến: lỗi càng phát hiện muộn trong vòng đời thì sửa càng đắt. Lập luận này thường đi kèm các con số như “gấp 100 lần”, bắt nguồn từ dữ liệu của Barry Boehm trong <i>Software Engineering Economics</i> (1981).</p>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Ý chính đứng vững, nhưng các hệ số cụ thể thì không nên trích dẫn như sự thật phổ quát.</b> Laurent Bossavit, trong <i>The Leprechauns of Software Engineering</i>, đã truy ngược nguồn của các con số này và chỉ ra rằng dữ liệu gốc
+          đến từ các dự án và bối cảnh rất khác ngày nay, và thường bị trích dẫn sai. Điều có cơ sở vững là: <em>khoảng cách</em> giữa lúc lỗi được tạo ra và lúc nó được phát hiện càng lớn thì bối cảnh đã mất càng nhiều, càng nhiều thứ đã được xây trên nó,
+          và nếu lỗi đã tới người dùng thì còn có thêm dữ liệu sai và mất uy tín. Kết luận thực dụng: <b>rút ngắn khoảng cách đó</b>. Đây chính là lý do của vòng phản hồi ngắn.</p>
+      </aside>
+      <p><b>“Shift left”</b> là tên gọi cho xu hướng đưa kiểm thử, bảo mật và đánh giá hiệu năng về sớm hơn trong vòng đời, tức là sang “bên trái” của dòng thời gian. Ví dụ: viết test cùng lúc với code; chạy quét bảo mật trong CI; đo hiệu năng của walking skeleton ngay tuần đầu.</p>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 DevOps và vòng phản hồi</h3>
+      <aside class="callout" data-kind="term" data-term="DevOps" data-vi="DevOps">
+        <p><strong>DevOps</strong> — tập hợp văn hóa và thực hành nhằm xóa bỏ khoảng cách giữa phát triển (Dev) và vận hành (Ops), để thay đổi được đưa lên production nhanh, an toàn và thường xuyên, và phản hồi từ production quay lại đội phát triển nhanh nhất có thể.</p>
+      </aside>
+      <p>Thuật ngữ này xuất hiện quanh năm 2009 (sự kiện DevOpsDays đầu tiên ở Ghent do Patrick Debois tổ chức). Vấn đề nó giải quyết: khi đội phát triển được đánh giá bằng tốc độ thay đổi còn đội vận hành được đánh giá bằng sự ổn định,
+        hai đội có động cơ ngược nhau. Code được “ném qua tường” sang vận hành, và người viết code không bao giờ thấy hậu quả của nó trên production.</p>
+      <p>Werner Vogels (CTO Amazon) tóm tắt một nguyên tắc nổi tiếng năm 2006: <b>“You build it, you run it”</b>, tức đội xây dịch vụ cũng chịu trách nhiệm vận hành nó. Nguyên tắc này đóng vòng phản hồi giữa quyết định thiết kế và hậu quả vận hành.</p>
+      <p><i>The DevOps Handbook</i> (Kim, Humble, Debois, Willis) mô tả ba nguyên tắc, gọi là “Three Ways”:</p>
+      <ol>
+        <li><b>Flow:</b> tối ưu dòng chảy công việc từ ý tưởng tới production. Lô nhỏ, ít việc dở dang, tự động hóa.</li>
+        <li><b>Feedback:</b> tạo vòng phản hồi nhanh và dày ở mọi bước, để phát hiện vấn đề khi nó còn nhỏ.</li>
+        <li><b>Continual learning and experimentation:</b> học từ sự cố và thử nghiệm có kiểm soát, thay vì đổ lỗi.</li>
+      </ol>
+      <aside class="callout" data-kind="principle">
+        <p><b>Với mỗi rủi ro, hãy rút ngắn vòng phản hồi có khả năng phát hiện rủi ro đó.</b> Lỗi cú pháp được phát hiện bởi trình biên dịch trong vài giây. Lỗi sai nhu cầu người dùng chỉ được phát hiện bởi người dùng thật, trong vài tuần.
+          Viết thêm unit test không giúp phát hiện sai nhu cầu. Muốn biết sớm có sai nhu cầu không, phải đưa sản phẩm tới người dùng sớm.
+          <br><b>Ngoại lệ:</b> một số rủi ro không thể học bằng cách thử trên production, ví dụ rò rỉ dữ liệu hay vi phạm pháp lý. Với chúng, phải dùng phân tích, review và kiểm thử trước khi phát hành.</p>
+      </aside>
+      <p>Chương 6.15 (CI/CD) sẽ đi vào các kỹ thuật cụ thể như pipeline, chiến lược deploy, feature flag và các chỉ số DORA đo hiệu quả của quy trình phát hành.</p>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 Definition of Done có chứa yêu cầu phi chức năng</h3>
+      <aside class="callout" data-kind="term" data-term="Definition of Done" data-vi="Định nghĩa hoàn thành">
+        <p><strong>Định nghĩa hoàn thành (Definition of Done, DoD)</strong> — mô tả chính thức về trạng thái mà một phần công việc phải đạt để được coi là xong. Nó áp dụng chung cho <em>mọi</em> hạng mục, khác với tiêu chí chấp nhận (acceptance criteria) vốn riêng cho từng story.</p>
+      </aside>
+      <p>Ví dụ phân biệt: acceptance criteria của story “upload tài liệu” là “admin upload được file PDF tới 50 MB và thấy trạng thái xử lý”. DoD của đội thì áp dụng cho story này cũng như mọi story khác, ví dụ “có test tự động, đã review, đã deploy lên staging”.</p>
+      <p>Vấn đề thường gặp là DoD chỉ chứa tiêu chí chức năng và quy trình. Yêu cầu phi chức năng (hiệu năng, bảo mật, khả năng quan sát) không nằm trong story nào. Vì vậy, nếu chúng không có trong DoD, chúng sẽ không bao giờ được làm.
+        Chúng tích lũy thành nợ kỹ thuật (Chương 6.20) và lộ ra cùng lúc khi hệ thống lớn lên.</p>
+      <p>Một DoD mẫu cho EAP:</p>
+      <ul>
+        <li>Code đã được review bởi ít nhất một người khác; test tự động (unit hoặc integration) cho logic mới đã pass trong CI.</li>
+        <li><b>Cách ly tenant:</b> mọi truy vấn dữ liệu mới có test chứng minh không đọc được dữ liệu của tenant khác.</li>
+        <li><b>Hiệu năng:</b> endpoint mới có p95 độ trễ trong ngân sách đã thống nhất (ví dụ dưới 300 ms, không tính thời gian chờ LLM), đo trên staging. Khái niệm p95 được giải thích ở Chương 4.3.</li>
+        <li><b>Quan sát được:</b> log có correlation ID và tenant ID; lỗi được ghi với đủ ngữ cảnh để điều tra.</li>
+        <li><b>Bảo mật:</b> không có secret trong code; input từ client đã được validate; endpoint mới có kiểm tra quyền.</li>
+        <li><b>Vận hành:</b> migration database chạy được trên dữ liệu staging và tương thích ngược với phiên bản code đang chạy (Chương 2.13).</li>
+        <li><b>Quyết định:</b> nếu có quyết định kiến trúc mới thì đã có ADR (Chương 7.15).</li>
+      </ul>
+      <aside class="callout" data-kind="practice">
+        <p>Mục nào trong DoD kiểm tra tự động được thì nên tự động hóa trong CI. Ví dụ: quét secret, lint kiểm tra truy vấn có điều kiện tenant, test hiệu năng cơ bản. Mục nào chỉ là danh sách trong đầu sẽ bị bỏ qua khi đội vội. DoD nên được xem lại định kỳ, thường trong retrospective, và được nâng dần lên khi đội trưởng thành.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 Các hoạt động của SDLC và đầu ra</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  R["Phân tích yêu cầu<br/>user story · NFR · phạm vi"] --> D["Thiết kế<br/>kiến trúc · ADR · API · schema"]
+  D --> I["Hiện thực<br/>code · test tự động"]
+  I --> T["Kiểm thử<br/>kết quả · lỗi · số liệu"]
+  T --> RL["Phát hành<br/>artifact · kế hoạch rollback"]
+  RL --> O["Vận hành và bảo trì<br/>metric · sự cố · phản hồi"]
+  O -- "yêu cầu mới · phản hồi người dùng" --> R
+  O -- "sự cố lộ ra giới hạn kiến trúc" --> D
+  T -- "lỗi thiết kế" --> D
+  I -- "phát hiện thiết kế không khả thi" --> D
+      </pre>
+      <figcaption>Luồng chính đi từ trên xuống, nhưng các mũi tên quay ngược mới là điều quan trọng: mỗi hoạt động sinh ra thông tin làm thay đổi hoạt động trước đó.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Nếu chỉ nhìn các mũi tên đi từ trên xuống, bạn sẽ thấy một mô hình tuần tự. Thực tế thì thiết kế liên tục nhận thông tin từ ba nguồn phía sau: khi code (một thiết kế không khả thi), khi kiểm thử (lỗi do thiết kế), và khi vận hành (sự cố cho thấy giới hạn của kiến trúc).
+      Mô hình quy trình nào cũng phải trả lời: thông tin ngược chiều này được đưa trở lại <em>nhanh tới đâu</em> và <em>rẻ tới đâu</em>. Trong Waterfall thuần, mũi tên từ “Vận hành” về “Thiết kế” có thể mất nhiều tháng. Trong một đội áp dụng DevOps, nó có thể chỉ mất vài ngày.</p>
+
+    <h3>4.2 Thời điểm phản hồi: tuần tự và lặp</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  subgraph W["Tuần tự — phản hồi thật đầu tiên ở cuối dự án"]
+    direction LR
+    W1["Yêu cầu<br/>tháng 1"] --> W2["Thiết kế<br/>tháng 2"] --> W3["Code<br/>tháng 3–4"] --> W4["Kiểm thử<br/>tháng 5"] --> W5(("Người dùng<br/>tháng 6"))
+  end
+  subgraph L["Lặp — phản hồi sau mỗi vòng 2 tuần"]
+    direction LR
+    L1["Vòng 1<br/>yêu cầu → code → test"] --> F1(("Phản hồi")) --> L2["Vòng 2"] --> F2(("Phản hồi")) --> L3["Vòng 3"] --> F3(("Phản hồi"))
+  end
+  W ~~~ L
+      </pre>
+      <figcaption>Hai cách tổ chức cùng một khối lượng công việc. Điểm khác biệt là số lần và thời điểm có phản hồi thật (hình tròn).</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Trong cách tuần tự, mọi giả định (PDF có text, LLM đủ nhanh) được kiểm chứng cùng lúc ở tháng thứ sáu. Nếu một giả định sai, toàn bộ công sức xây trên nó phải xem lại. Trong cách lặp, mỗi vòng là một cơ hội kiểm chứng giả định trên một phần nhỏ.</p>
+    <p>Sơ đồ <em>không</em> nói rằng cách lặp luôn tốt hơn. Cách lặp có chi phí riêng: phải tích hợp và deploy thường xuyên, phải thiết kế để thay đổi được, và có rủi ro các quyết định lớn bị chia nhỏ tới mức không ai nhìn thấy tổng thể (lỗi của đội B).
+      Nếu yêu cầu thật sự ổn định và mỗi vòng lặp rất đắt (ví dụ phải sản xuất lại phần cứng), cách tuần tự có thể hợp lý hơn.</p>
+
+    <h3>4.3 Kế hoạch EAP v0.1: giảm rủi ro trước, tính năng sau</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+gantt
+  title Kế hoạch EAP v0.1 — 10 tuần, vòng 2 tuần
+  dateFormat YYYY-MM-DD
+  axisFormat %d/%m
+  section Vòng 0
+  Spike PDF đa ngôn ngữ        :s1, 2027-01-04, 7d
+  Spike độ trễ và chi phí LLM  :s2, 2027-01-04, 7d
+  Walking skeleton             :s3, after s1, 7d
+  section Vòng 1
+  Tenant · đăng nhập · phân quyền :i1, after s3, 14d
+  section Vòng 2
+  Upload và xử lý tài liệu     :i2, after i1, 14d
+  section Vòng 3
+  Hỏi đáp có trích dẫn         :i3, after i2, 14d
+  section Vòng 4
+  Gia cố · đo tải              :i4, after i3, 14d
+  Dùng thử với 20 tenant       :milestone, m1, after i4, 0d
+      </pre>
+      <figcaption>Vòng 0 (hai tuần đầu, giảm rủi ro) không tạo ra tính năng cho người dùng. Nó tạo ra câu trả lời cho hai rủi ro lớn nhất và một bộ khung đã đi qua mọi thành phần.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Hai spike chạy song song trong tuần đầu, mỗi spike trả lời đúng một câu hỏi: “thư viện trích xuất nào đọc được tài liệu tiếng Việt và tiếng Nhật của khách hàng mẫu, kể cả file scan?” và “độ trễ và chi phí của một câu trả lời với các model ứng viên là bao nhiêu?”.
+      Walking skeleton tiếp theo dùng kết quả spike: đăng nhập → upload một file text → hỏi → nhận câu trả lời, deploy lên staging qua pipeline tự động.</p>
+    <p>Vòng 1 làm <b>tenant và phân quyền trước</b> các tính năng hỏi đáp, đúng với nguyên lý “quyết định khó đảo ngược thì đưa ra sớm”. Vòng 4 dành cho gia cố và đo tải, tức là thời gian để các yêu cầu phi chức năng được kiểm chứng trên môi trường thật.</p>
+
+    <h3>4.4 Các vòng phản hồi lồng nhau</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  A["Viết code"] --> B["IDE · type check<br/>vài giây"]
+  B --> C["Unit test cục bộ<br/>vài phút"]
+  C --> D["CI pipeline<br/>khoảng 10 phút"]
+  D --> E["Code review<br/>vài giờ"]
+  E --> F["Staging · test tích hợp<br/>vài giờ tới vài ngày"]
+  F --> G["Production · người dùng<br/>vài ngày tới vài tuần"]
+  B -. "lỗi cú pháp, kiểu" .-> A
+  C -. "lỗi logic" .-> A
+  D -. "lỗi tích hợp" .-> A
+  E -. "lỗi thiết kế, khả năng bảo trì" .-> A
+  F -. "lỗi cấu hình, môi trường" .-> A
+  G -. "sai nhu cầu, lỗi vận hành" .-> A
+      </pre>
+      <figcaption>Mỗi vòng phản hồi bắt được một loại lỗi khác nhau, với độ trễ khác nhau. Vòng ở dưới chậm hơn nhưng bắt được loại lỗi mà các vòng ở trên không thể thấy.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Sơ đồ giúp trả lời câu hỏi thực tế: “muốn phát hiện loại lỗi X sớm hơn, phải đầu tư vào đâu?”. Muốn bắt lỗi kiểu dữ liệu sớm thì dùng TypeScript chặt hơn (vòng B). Muốn bắt lỗi cấu hình sớm hơn thì làm staging giống production hơn (vòng F, Chương 1.12).
+      Muốn biết sớm sản phẩm có đúng nhu cầu không thì không có cách nào ngoài đưa cho người dùng sớm (vòng G). Một sai lầm phổ biến là cố bắt mọi loại lỗi ở vòng E (review) hoặc vòng F (kiểm thử thủ công), vốn là những vòng chậm và tốn công người nhất.</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — Lập kế hoạch EAP v0.1</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> Đội EAP có 6 người và 10 tuần để đưa phiên bản đầu cho 20 tenant dùng thử. Ban lãnh đạo muốn “có đủ tính năng”. Đội muốn tránh rủi ro.</p>
+      <p><b>Vấn đề.</b> Có ba nguồn bất định lớn: chất lượng trích xuất tài liệu thật (nhiều ngôn ngữ, có file scan); độ trễ và chi phí của LLM; và cách cách ly dữ liệu giữa các tenant.</p>
+    </aside>
+    <p><b>Định nghĩa MVP.</b> MVP (Minimum Viable Product) không phải phiên bản “ít tính năng”, mà là phiên bản nhỏ nhất đủ để <em>học được điều quan trọng nhất</em> từ người dùng thật. Với EAP, điều cần học là: “nhân viên có thực sự dùng chatbot để tra chính sách nội bộ không, và câu trả lời có đủ tin cậy không?”.
+      Từ đó, MVP gồm: tenant và người dùng, upload PDF và DOCX, hỏi đáp có trích dẫn nguồn, đánh giá câu trả lời (thích/không thích). Agent, Tool Integration, Analytics nâng cao và SSO được để lại sau, kèm lý do ghi rõ cho ban lãnh đạo.</p>
+    <p><b>Danh sách rủi ro và cách xử lý sớm:</b></p>
+    <table>
+      <thead><tr><th>Rủi ro</th><th>Loại</th><th>Cách xử lý</th><th>Thời điểm</th></tr></thead>
+      <tbody>
+        <tr><td>Không trích xuất được text từ PDF scan và tài liệu tiếng Nhật</td><td>Kỹ thuật</td><td>Spike với 30 file mẫu từ khách hàng thật</td><td>Tuần 1</td></tr>
+        <tr><td>LLM quá chậm hoặc quá đắt</td><td>Kỹ thuật, chi phí</td><td>Spike đo độ trễ và chi phí với 50 câu hỏi mẫu trên 2–3 model</td><td>Tuần 1</td></tr>
+        <tr><td>Rò rỉ dữ liệu giữa tenant</td><td>Bảo mật, kinh doanh</td><td>Quyết định mô hình cách ly trước khi viết tính năng; test cách ly vào DoD</td><td>Vòng 1</td></tr>
+        <tr><td>Quy trình deploy chưa sẵn sàng khi cần phát hành</td><td>Vận hành</td><td>Walking skeleton có pipeline deploy tự động lên staging</td><td>Tuần 2</td></tr>
+        <tr><td>Người dùng không tin câu trả lời</td><td>Sản phẩm</td><td>Trích dẫn nguồn trong mọi câu trả lời; thu phản hồi trong ứng dụng</td><td>Vòng 3</td></tr>
+      </tbody>
+    </table>
+    <p><b>Quy trình chọn.</b> Scrum với Sprint 2 tuần, có thêm “Vòng 0” không giao tính năng. Lý do: yêu cầu còn bất định, cần phản hồi đều đặn từ người dùng thử, và đội nhỏ có thể tự tổ chức.
+      <b>Đánh đổi:</b> ban lãnh đạo nhận ít tính năng hơn ở tuần 2 so với kỳ vọng. Đổi lại, các rủi ro lớn đã được trả lời khi việc sửa còn rẻ.</p>
+
+    <h3>Ví dụ 2 — E-commerce: quy trình lai cho phần thanh toán</h3>
+    <p><b>Bối cảnh.</b> Một nền tảng thương mại điện tử phát triển theo Scrum. Tính năng thanh toán bằng thẻ phải tuân thủ chuẩn bảo mật thẻ thanh toán PCI DSS, với yêu cầu kiểm toán và tài liệu bằng chứng.</p>
+    <p><b>Vấn đề.</b> Không thể “thử trên production rồi sửa” với một luồng xử lý dữ liệu thẻ. Nhưng cũng không muốn cả nền tảng phải đi theo quy trình nặng chỉ vì một phần nhỏ.</p>
+    <p><b>Giải pháp và lý do.</b> Dùng quy trình lai: phần lớn sản phẩm vẫn lặp nhanh. Phần thanh toán được <em>cô lập về kiến trúc</em> thành một thành phần riêng, có phạm vi nhỏ nhất có thể (thường bằng cách dùng nhà cung cấp thanh toán để thẻ không bao giờ đi qua hệ thống của mình), và có DoD chặt hơn:
+      threat model, review bảo mật bắt buộc, bằng chứng kiểm thử lưu lại. Đây là ví dụ cho thấy <b>kiến trúc có thể giảm phạm vi phải áp dụng quy trình nặng</b>. Cô lập thành phần rủi ro cao giúp phần còn lại giữ được tốc độ.</p>
+
+    <h3>Ví dụ 3 — Cùng một đội, hai vòng phản hồi khác nhau cho AI</h3>
+    <p>Với tính năng hỏi đáp của EAP, “code đúng” và “câu trả lời tốt” là hai chuyện khác nhau. Đội cần hai vòng phản hồi:
+      vòng nhanh (test tự động kiểm tra định dạng, kiểm tra trích dẫn có tồn tại, kiểm tra cách ly tenant), và vòng chất lượng (một bộ 100 câu hỏi mẫu có đáp án tham chiếu, chạy lại mỗi khi đổi prompt hoặc model, kèm phản hồi thật của người dùng).
+      Nếu chỉ có vòng nhanh, đội sẽ đổi prompt và vô tình làm câu trả lời tệ đi mà không ai biết. Chương 8.18 sẽ xây vòng thứ hai một cách bài bản.</p>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Phần này đánh giá cách tiếp cận mà giáo trình khuyến nghị cho phần lớn sản phẩm phần mềm: <b>phát triển lặp với kiến trúc vừa đủ, dẫn dắt bởi rủi ro</b>.</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Giả định sai bị phát hiện sớm, khi còn rẻ để sửa.</li>
+          <li>Quyết định khó đảo ngược được chú ý đặc biệt; quyết định dễ đảo ngược không làm chậm đội.</li>
+          <li>Luôn có phiên bản chạy được, nên có thể phát hành hoặc dừng ở bất kỳ vòng nào.</li>
+          <li>Yêu cầu phi chức năng được kiểm chứng liên tục nhờ DoD, thay vì dồn về cuối.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Cần kỷ luật kỹ thuật cao: test tự động, tích hợp liên tục, refactoring. Thiếu những thứ này thì lặp nhanh chỉ là tích lũy nợ nhanh.</li>
+          <li>Khó cam kết phạm vi và ngày cố định ngay từ đầu, gây khó với hợp đồng truyền thống.</li>
+          <li>Đánh giá rủi ro đòi hỏi kinh nghiệm. Đội ít kinh nghiệm dễ đánh giá sai rủi ro nào là lớn.</li>
+          <li>Có nguy cơ mất tầm nhìn tổng thể nếu không ai chịu trách nhiệm về kiến trúc.</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>Không giúp được khi phản hồi thật không thể có sớm (phần cứng chưa sản xuất, quy định cấm thử nghiệm).</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Đầu tư ban đầu vào CI, môi trường staging, test tự động. Khoảng vài ngày tới vài tuần cho một đội mới.</td></tr>
+        <tr><td>Độ phức tạp</td><td>Quy trình nhẹ hơn về giấy tờ nhưng nặng hơn về kỹ thuật.</td></tr>
+        <tr><td>Khả năng mở rộng (tổ chức)</td><td>Hoạt động tốt với một hoặc vài đội. Với nhiều đội trên một sản phẩm cần thêm cơ chế phối hợp kiến trúc (Phần VII).</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Tốt nếu refactoring và DoD được tôn trọng. Rất tệ nếu “lặp nhanh” được hiểu là “không bao giờ dọn dẹp”.</td></tr>
+        <tr><td>Không nên dùng nguyên dạng khi</td><td>Phần mềm nhúng gắn với phần cứng sản xuất hàng loạt; hệ thống an toàn cần chứng nhận; hợp đồng phạm vi cố định không thể thương lượng. Khi đó nên dùng mô hình lai.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 Plan-driven, iterative hay flow-based?</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Plan-driven (Waterfall, V-Model)</th><th>Iterative (Scrum, XP)</th><th>Flow-based (Kanban)</th></tr></thead>
+      <tbody>
+        <tr><td>Độ dài vòng phản hồi</td><td>Dài (tháng)</td><td>Cố định, ngắn (1–4 tuần)</td><td>Liên tục, theo từng việc</td></tr>
+        <tr><td>Xử lý thay đổi yêu cầu</td><td>Đắt, qua quy trình kiểm soát thay đổi</td><td>Đón nhận ở ranh giới Sprint</td><td>Đón nhận bất cứ lúc nào</td></tr>
+        <tr><td>Khả năng dự báo ngày và phạm vi</td><td>Cao trên giấy, thấp nếu yêu cầu sai</td><td>Trung bình, dựa trên tốc độ đo được</td><td>Dựa trên thống kê thời gian chảy</td></tr>
+        <tr><td>Tài liệu</td><td>Đầy đủ, làm trước</td><td>Vừa đủ, làm liên tục</td><td>Vừa đủ</td></tr>
+        <tr><td>Phù hợp nhất khi</td><td>Yêu cầu ổn định, lặp lại rất đắt, quy định yêu cầu hồ sơ</td><td>Sản phẩm mới, yêu cầu còn bất định, cần phản hồi đều đặn</td><td>Công việc đến không đều: vận hành, hỗ trợ, bảo trì, nhiều việc nhỏ</td></tr>
+        <tr><td>Rủi ro chính</td><td>Học quá muộn</td><td>Mini-waterfall trong Sprint; mất tầm nhìn tổng thể</td><td>Thiếu nhịp để nhìn lại và lập kế hoạch dài hạn</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="context">
+      <p>Không mô hình nào tốt hơn trong mọi bối cảnh. Câu hỏi quyết định gồm: <b>yêu cầu bất định tới mức nào?</b> <b>Một vòng lặp tốn bao nhiêu?</b> <b>Ai cần cam kết gì, khi nào?</b>
+        Nhiều tổ chức dùng kết hợp: Scrum cho đội phát triển sản phẩm, Kanban cho đội vận hành, và các mốc kiểu plan-driven cho phần phụ thuộc phần cứng hoặc pháp lý.</p>
+    </aside>
+
+    <h3>7.2 Thiết kế trước bao nhiêu là đủ?</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>BDUF</th><th>Emergent</th><th>Risk-driven (just enough)</th></tr></thead>
+      <tbody>
+        <tr><td>Thời gian trước khi có code chạy</td><td>Dài</td><td>Ngắn nhất</td><td>Ngắn, có thêm spike</td></tr>
+        <tr><td>Chất lượng của quyết định khó đảo ngược</td><td>Có cân nhắc nhưng thiếu thông tin thực tế</td><td>Thường bị đưa ra ngầm</td><td>Cân nhắc kỹ, kèm thử nghiệm</td></tr>
+        <tr><td>Lãng phí do thiết kế thứ không cần</td><td>Cao</td><td>Thấp</td><td>Thấp</td></tr>
+        <tr><td>Phụ thuộc vào kinh nghiệm</td><td>Trung bình</td><td>Cao (cần refactoring giỏi)</td><td>Cao (cần đánh giá rủi ro đúng)</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="opinion">
+      <p>Với các hệ thống trong giáo trình (SaaS, AI platform), cách tiếp cận dẫn dắt bởi rủi ro gần như luôn hợp lý. Nhưng đừng bỏ qua giá trị của BDUF ở một số phần hẹp: mô hình dữ liệu cốt lõi, mô hình bảo mật, các hợp đồng API công khai.
+        Đó là những nơi mà “thiết kế kỹ ngay từ đầu” rẻ hơn rất nhiều so với “sửa sau”.</p>
+    </aside>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: “Agile nên không cần thiết kế”</h3>
+    <p><b>Biểu hiện:</b> mọi quyết định kỹ thuật được đưa ra trong lúc code story đầu tiên chạm tới nó. <b>Vì sao sai:</b> quyết định khó đảo ngược cần thông tin và cân nhắc mà một story không cung cấp.
+      <b>Hậu quả:</b> giống đội B, phải thiết kế lại mô hình dữ liệu khi đã có nhiều code phụ thuộc. <b>Cách tránh:</b> có danh sách quyết định kiến trúc và rủi ro ngay từ vòng 0; quyết định khó đảo ngược phải được thảo luận và ghi lại.</p>
+
+    <h3>Sai lầm 2: Mini-waterfall trong mỗi Sprint</h3>
+    <p><b>Biểu hiện:</b> tuần 1 phân tích và thiết kế, tuần 2 code, kiểm thử dồn vào hai ngày cuối, và “hardening sprint” sau mỗi vài Sprint để sửa lỗi. <b>Vì sao sai:</b> đây là Waterfall thu nhỏ, giữ nguyên vấn đề phản hồi muộn.
+      <b>Hậu quả:</b> chất lượng không ổn định, lỗi dồn tích. <b>Cách tránh:</b> chia story đủ nhỏ để đi qua mọi hoạt động trong vài ngày; viết test cùng lúc với code.</p>
+
+    <h3>Sai lầm 3: Definition of Done không có yêu cầu phi chức năng</h3>
+    <p><b>Biểu hiện:</b> mọi story đều “xong” nhưng hệ thống ngày càng chậm, log ngày càng vô dụng. <b>Vì sao sai:</b> yêu cầu phi chức năng không thuộc story nào nên không ai làm.
+      <b>Hậu quả:</b> nợ kỹ thuật lớn lộ ra cùng lúc, thường đúng lúc khách hàng lớn đầu tiên dùng hệ thống. <b>Cách tránh:</b> đưa ngân sách hiệu năng, test cách ly, chuẩn log vào DoD và tự động hóa kiểm tra.</p>
+
+    <h3>Sai lầm 4: Prototype trở thành production</h3>
+    <p><b>Biểu hiện:</b> code của spike, viết để trả lời một câu hỏi, được giữ lại làm nền cho sản phẩm vì “đằng nào cũng chạy được rồi”. <b>Vì sao sai:</b> spike được viết với tiêu chuẩn chất lượng khác (không test, không xử lý lỗi, không quan tâm bảo mật).
+      <b>Hậu quả:</b> sản phẩm thừa hưởng mọi lối tắt. <b>Cách tránh:</b> phân biệt rõ spike (bỏ đi) với walking skeleton (giữ lại, chất lượng production); nói rõ điều này với người ra quyết định trước khi làm.</p>
+
+    <h3>Sai lầm 5: Làm quy trình như nghi thức</h3>
+    <p><b>Biểu hiện:</b> có đủ daily meeting, sprint review, retrospective, nhưng không thay đổi gì sau các buổi đó. <b>Vì sao sai:</b> nghi thức chỉ có giá trị khi tạo ra phản hồi và hành động.
+      <b>Hậu quả:</b> tốn thời gian mà không thu được lợi ích của vòng phản hồi. <b>Cách tránh:</b> với mỗi nghi thức, hỏi “nó tạo ra thông tin gì, và thông tin đó dẫn tới quyết định gì?”.</p>
+
+    <h3>Sai lầm 6: Trích dẫn “sửa lỗi muộn đắt gấp 100 lần” như sự thật</h3>
+    <p><b>Biểu hiện:</b> dùng con số này để thuyết phục đầu tư kiểm thử. <b>Vì sao sai:</b> con số không có cơ sở phổ quát (mục 3.4). <b>Hậu quả:</b> lập luận bị bác bỏ khi người nghe biết điều đó, kéo theo cả ý đúng.
+      <b>Cách tránh:</b> lập luận bằng cơ chế (mất bối cảnh, công sức xây trên giả định sai, tác động tới người dùng) và bằng số liệu thật của chính đội bạn.</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Vì sao nói các “giai đoạn” của SDLC là hoạt động chứ không phải khoảng thời gian? Điều gì thực sự phân biệt các mô hình quy trình với nhau?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt verification và validation. Cho một ví dụ về một hệ thống đạt verification nhưng thất bại ở validation.</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Spike, prototype và walking skeleton khác nhau thế nào? Cái nào được giữ lại trong sản phẩm, và vì sao?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Giải thích nguyên lý “quyết định khó đảo ngược thì đưa ra sớm, dễ đảo ngược thì trì hoãn”. Phải làm gì khi một quyết định khó đảo ngược nhưng chưa đủ thông tin?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao Kanban giới hạn số việc đang làm (WIP limit)? Liên hệ với định luật Little.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Đội EAP đã chạy 6 Sprint. Mọi story đều đạt Definition of Done, nhưng khi tenant lớn đầu tiên với 20.000 tài liệu vào dùng, hệ thống chậm tới mức không dùng được. Phân tích nguyên nhân về mặt quy trình và đề xuất thay đổi.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Bạn phụ trách phần mềm cho một thiết bị y tế cần chứng nhận, trong một công ty mà mọi đội khác đều dùng Scrum. Bạn tổ chức quy trình cho đội mình thế nào?</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Trưởng phòng đề xuất: “Để tránh làm lại, hãy dành 2 tháng đầu thiết kế toàn bộ EAP, kể cả Agent và Analytics, rồi mới code.” Đánh giá đề xuất này và đưa ra phương án thay thế có lý do.</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p>Vì các hoạt động (phân tích, thiết kế, code, kiểm thử, phát hành, vận hành) diễn ra trong mọi mô hình, kể cả trong phạm vi một ngày làm việc. “Giai đoạn” chỉ là cách gọi tên hoạt động. Nó không bắt buộc rằng hoạt động này phải hoàn tất cho toàn bộ hệ thống trước khi hoạt động sau bắt đầu.</p>
+        <p>Các mô hình khác nhau ở: <b>kích thước lô</b> (làm cho toàn hệ thống hay cho một phần nhỏ), <b>thứ tự</b> và <b>nhịp lặp</b> (một lần hay nhiều vòng; vòng cố định hay dòng chảy liên tục). Ba yếu tố này quyết định thời điểm và tần suất có phản hồi.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <p>Verification: sản phẩm có đúng với đặc tả không (“xây đúng cách”). Validation: sản phẩm có đáp ứng nhu cầu thật không (“xây đúng sản phẩm”).</p>
+        <p>Ví dụ: chatbot của EAP trả lời đúng định dạng, luôn có trích dẫn và vượt qua mọi test theo đặc tả (đạt verification), nhưng nhân viên không dùng vì câu trả lời quá dài và họ vẫn phải mở tài liệu gốc để kiểm tra (thất bại ở validation). Ví dụ của Đội A ở phần mở đầu cũng đúng: đặc tả không tính tới PDF scan.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <p><b>Spike:</b> thử nghiệm có giới hạn thời gian để trả lời một câu hỏi kỹ thuật cụ thể. Code thường bỏ đi, sản phẩm là câu trả lời. <b>Prototype:</b> mô hình thử của sản phẩm (thường là giao diện hoặc luồng) để kiểm tra ý tưởng với người dùng. Thường cũng bỏ đi.
+          <b>Walking skeleton:</b> phiên bản nhỏ nhất đi qua mọi thành phần kiến trúc chính và được deploy thật.</p>
+        <p>Walking skeleton được giữ lại, vì mục đích của nó là trở thành bộ khung cho mọi tính năng sau, và chứng minh rằng các thành phần nối được với nhau và quy trình deploy chạy được. Vì vậy nó phải đạt chất lượng production ngay từ đầu.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p>Chờ đợi có giá trị vì mang lại thông tin mới, và có chi phí vì những thứ được xây trên một giả định chưa chắc. Với quyết định dễ đảo ngược, chi phí sửa sau thấp, nên chờ thêm thông tin là có lợi. Với quyết định khó đảo ngược, mỗi ngày chờ là thêm code phụ thuộc vào nó, nên phải quyết sớm và kỹ.</p>
+        <p>Khi khó đảo ngược mà chưa đủ thông tin: (1) đầu tư để thu thông tin nhanh hơn (spike, hỏi khách hàng); (2) <b>biến quyết định thành dễ đảo ngược hơn</b>, ví dụ đặt sau một interface, cô lập trong một module, dùng định dạng dữ liệu cho phép chuyển đổi; (3) nếu vẫn phải quyết, ghi lại giả định và điều kiện để xem lại (ADR, Chương 7.15).</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p>Định luật Little: thời gian trung bình một việc ở trong hệ thống = số việc đang làm trung bình / thông lượng trung bình. Với thông lượng không đổi, giảm số việc dở dang thì mỗi việc hoàn thành nhanh hơn.</p>
+        <p>Ngoài ra, ít việc dở dang thì ít chuyển ngữ cảnh, phát hiện tắc nghẽn sớm hơn (cột nào đầy là nơi đó tắc), và phản hồi về mỗi việc tới sớm hơn. Giới hạn WIP biến điểm nghẽn của quy trình thành thứ nhìn thấy được, cùng ý tưởng với điểm nghẽn ở Chương 1.1.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <p><b>Nguyên nhân về quy trình:</b> (1) DoD không có yêu cầu hiệu năng, hoặc ngân sách hiệu năng chỉ được đo với dữ liệu nhỏ; (2) môi trường staging không có dữ liệu ở quy mô thực tế; (3) không có test tải nào; (4) có thể yêu cầu về quy mô (“tenant lớn có 20.000 tài liệu”) chưa từng được nêu ra, tức là thiếu sót ở phân tích yêu cầu.</p>
+        <p><b>Đề xuất:</b> bổ sung ngân sách hiệu năng vào DoD, đo với bộ dữ liệu quy mô mục tiêu; tạo bộ dữ liệu giả lập tenant lớn trên staging; đưa yêu cầu quy mô vào phân tích yêu cầu (Chương 4.3, 4.4); thêm một test tải định kỳ trong pipeline. Sau đó mới xử lý vấn đề kỹ thuật cụ thể, ví dụ index hay phân trang.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p>Dùng mô hình lai. Phần quản lý công việc hằng ngày có thể vẫn theo nhịp lặp để có phản hồi nội bộ và phối hợp với các đội khác. Nhưng phải bổ sung những gì chứng nhận yêu cầu: truy vết từ yêu cầu tới thiết kế tới kiểm thử (kiểu V-Model), hồ sơ quyết định và kiểm thử được lưu lại, review chính thức, kiểm soát thay đổi với phần đã chứng nhận.</p>
+        <p>Về kiến trúc: tìm cách <b>thu nhỏ phần phải chứng nhận</b> bằng cách cô lập chức năng an toàn khỏi phần không quan trọng (giao diện, báo cáo), để phần còn lại phát triển nhanh hơn. Đây là cùng ý tưởng với ví dụ thanh toán trong E-commerce.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p><b>Điểm hợp lý:</b> có những quyết định khó đảo ngược (cách ly tenant, khu vực dữ liệu, mô hình bảo mật) cần được thiết kế kỹ trước. <b>Điểm không hợp lý:</b> thiết kế Agent và Analytics bây giờ là thiết kế khi thông tin ít nhất. Chưa biết người dùng có dùng chatbot không, chưa đo được độ trễ và chi phí LLM.
+          Hai tháng không có phần mềm chạy được nghĩa là không có phản hồi thật nào, đúng sai lầm của Đội A.</p>
+        <p><b>Phương án thay thế:</b> 1–2 tuần thiết kế có trọng tâm cho các quyết định khó đảo ngược (ghi lại bằng ADR) cùng các spike cho rủi ro lớn nhất; walking skeleton; sau đó lặp theo Sprint. Agent và Analytics được ghi vào danh sách “thiết kế sau”, kèm câu hỏi cần trả lời trước khi thiết kế chúng.
+          Trình bày với trưởng phòng bằng ngôn ngữ rủi ro: “làm thế này để giảm rủi ro làm lại, không phải để bỏ qua thiết kế”.</p>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>Một công ty nhận hợp đồng làm hệ thống <b>Floor Map kiosk</b> cho một trung tâm thương mại 6 tầng: 40 kiosk cảm ứng hiển thị bản đồ, tìm cửa hàng và chỉ đường, hỗ trợ tiếng Việt, Anh, Nhật, Hàn; một trang quản trị để ban quản lý cập nhật cửa hàng và sự kiện.
+        Phần cứng kiosk do một đối tác cung cấp. Kiosk sẽ được lắp đặt vào một ngày cố định, 5 tháng nữa, trước ngày khai trương. Dữ liệu bản đồ hiện chỉ có dưới dạng file thiết kế kiến trúc của tòa nhà. Đội phát triển có 5 người.</p>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Lập kế hoạch phát triển ban đầu cho dự án, áp dụng kiến thức của chương.</li>
+        <li>Mọi lựa chọn phải kèm lý do, và nêu rõ điều bạn đánh đổi.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>Ngày lắp đặt phần cứng cố định, không thể dời.</li>
+        <li>Mẫu kiosk thật chỉ có sau 2 tháng. Trước đó chỉ có thông số kỹ thuật (độ phân giải, hệ điều hành, hiệu năng phần cứng).</li>
+        <li>Mạng Wi-Fi của tòa nhà chỉ được lắp hoàn chỉnh 3 tuần trước khai trương.</li>
+        <li>Chủ đầu tư muốn xem demo hằng tháng.</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li>Chọn mô hình quy trình (có thể lai) và giải thích theo các tiêu chí ở mục 7.1.</li>
+        <li>Liệt kê 5 rủi ro lớn nhất, xếp hạng, và nêu cách xử lý sớm (spike, walking skeleton, thay đổi kiến trúc, thương lượng yêu cầu).</li>
+        <li>Phân loại 5 quyết định kỹ thuật thành “quyết định sớm” hoặc “trì hoãn”, kèm lý do.</li>
+        <li>Viết Definition of Done cho đội, có ít nhất 3 mục phi chức năng phù hợp với kiosk.</li>
+        <li>Mô tả các vòng phản hồi bạn sẽ thiết lập và mỗi vòng phát hiện loại vấn đề nào.</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2–L3):</b> chọn được mô hình phù hợp với ràng buộc, có danh sách rủi ro hợp lý, DoD có mục phi chức năng.</li>
+        <li><b>Tốt (L3):</b> có kế hoạch giảm rủi ro cụ thể <em>trước</em> khi có phần cứng thật và mạng thật; phân loại quyết định có lý do dựa trên chi phí đảo ngược.</li>
+        <li><b>Xuất sắc (L4):</b> nhận ra rằng một số rủi ro có thể được loại bỏ bằng <em>quyết định kiến trúc</em> chứ không chỉ bằng quy trình, ví dụ kiosk chạy được khi không có mạng; nêu được điều kiện khiến kế hoạch phải thay đổi.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>Dự án có hai phần với tính chất khác nhau: phần gắn với mốc vật lý cố định (phần cứng, mạng, ngày lắp) và phần phần mềm có thể lặp.</li>
+        <li>Với mỗi điều “chưa có” (phần cứng, mạng, dữ liệu bản đồ), hãy hỏi: có thể giả lập hoặc thay thế để học sớm không?</li>
+        <li>Hỏi chính mình: nếu Wi-Fi chỉ có 3 tuần trước khai trương, phần mềm có nên <em>phụ thuộc</em> vào Wi-Fi để hoạt động không?</li>
+        <li>Dữ liệu bản đồ có thể là rủi ro lớn hơn cả code.</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>1. Mô hình quy trình: lai.</b> Phần mềm phát triển theo vòng lặp 2 tuần (khớp với yêu cầu demo hằng tháng, cứ hai vòng có một demo) để có phản hồi đều đặn từ chủ đầu tư. Bên trên là một lịch mốc cố định kiểu plan-driven cho các phụ thuộc vật lý:
+        nhận mẫu kiosk (tháng 2), cài thử tại hiện trường (tháng 4), mạng hoàn chỉnh (tuần −3), lắp đặt (tháng 5). Lý do: yêu cầu phần mềm còn bất định (giao diện, luồng chỉ đường) nhưng các mốc vật lý không thương lượng được. <b>Đánh đổi:</b> phải duy trì hai cấp kế hoạch và đồng bộ chúng.</p>
+      <p><b>2. Rủi ro (xếp hạng):</b></p>
+      <table>
+        <thead><tr><th>#</th><th>Rủi ro</th><th>Cách xử lý sớm</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Dữ liệu bản đồ: chuyển từ file thiết kế kiến trúc sang dữ liệu chỉ đường (tầng, lối đi, thang máy) tốn công hơn dự kiến</td><td>Spike tuần 1–2: số hóa thử một tầng, đo công sức; quyết định công cụ và quy trình nhập liệu; xác định ai chịu trách nhiệm cập nhật dữ liệu (thương lượng với ban quản lý)</td></tr>
+          <tr><td>2</td><td>Mạng không ổn định hoặc có quá muộn</td><td>Quyết định kiến trúc: kiosk lưu dữ liệu cục bộ và hoạt động offline, đồng bộ khi có mạng. Rủi ro được loại bỏ bằng thiết kế, không chỉ bằng lịch</td></tr>
+          <tr><td>3</td><td>Hiệu năng trên phần cứng kiosk kém (render bản đồ, chuyển tầng)</td><td>Giả lập theo thông số: chạy trên máy có cấu hình tương đương; đặt ngân sách hiệu năng vào DoD; kiểm chứng lại ngay khi có mẫu thật</td></tr>
+          <tr><td>4</td><td>Thuật toán chỉ đường sai với lối đi đặc biệt (xe lăn, thang cuốn một chiều, khu vực đóng theo giờ)</td><td>Bộ kịch bản chỉ đường mẫu được ban quản lý xác nhận; test tự động trên bộ kịch bản này</td></tr>
+          <tr><td>5</td><td>Cài đặt và cập nhật phần mềm trên 40 kiosk tại hiện trường</td><td>Walking skeleton có cơ chế cập nhật từ xa ngay từ đầu, thử trên 2–3 máy giả lập, rồi trên mẫu thật</td></tr>
+        </tbody>
+      </table>
+      <p><b>3. Phân loại quyết định:</b> <em>Quyết định sớm:</em> kiosk hoạt động offline với dữ liệu cục bộ (ảnh hưởng toàn bộ kiến trúc đồng bộ); định dạng dữ liệu bản đồ (mọi thành phần phụ thuộc vào nó); cơ chế cập nhật từ xa (sai thì phải đi tới từng kiosk).
+        <em>Trì hoãn:</em> thư viện render bản đồ cụ thể (có thể thay nếu được cô lập sau một module); giao diện chi tiết của trang quản trị (lặp theo phản hồi của ban quản lý).</p>
+      <p><b>4. Definition of Done (mẫu):</b> code được review, test tự động pass; mọi kịch bản chỉ đường mẫu pass; <b>hiệu năng:</b> chuyển tầng dưới 500 ms và chạm phản hồi dưới 100 ms trên máy có cấu hình tương đương kiosk;
+        <b>chịu lỗi:</b> tính năng mới hoạt động khi ngắt mạng; <b>đa ngôn ngữ:</b> mọi chuỗi giao diện có đủ 4 ngôn ngữ và không vỡ bố cục; <b>vận hành:</b> phiên bản mới cài được qua cơ chế cập nhật từ xa và rollback được.</p>
+      <p><b>5. Vòng phản hồi:</b> test tự động trong CI (lỗi logic, kịch bản chỉ đường), mỗi lần push; chạy trên máy giả lập cấu hình kiosk (hiệu năng), hằng ngày; demo với chủ đầu tư (đúng nhu cầu), hằng tháng;
+        thử tại hiện trường với mẫu kiosk (ánh sáng, vị trí lắp, cảm ứng, người dùng thật đi qua), từ tháng 4; một tuần chạy thử toàn bộ 40 kiosk trước khai trương (vận hành, đồng bộ dữ liệu).</p>
+      <p><b>Điều kiện làm kế hoạch thay đổi:</b> nếu spike dữ liệu bản đồ cho thấy công sức gấp đôi dự kiến, cần thương lượng phạm vi (ví dụ chỉ đường cho tầng 1–3 trước) ngay tháng đầu, không đợi tới cuối.</p>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li>SDLC là tập các <b>hoạt động</b>: yêu cầu, thiết kế, hiện thực, kiểm thử, phát hành, vận hành. Các mô hình quy trình khác nhau ở kích thước lô, thứ tự và nhịp lặp, và vì vậy khác nhau ở <b>thời điểm có phản hồi</b>.</li>
+      <li>Waterfall, V-Model, Iterative, Spiral, Scrum, Kanban và XP đều có điều kiện phù hợp riêng. Câu hỏi quyết định là: yêu cầu bất định tới mức nào, một vòng lặp tốn bao nhiêu, ai cần cam kết gì.</li>
+      <li>Kiến trúc nên <b>vừa đủ và dẫn dắt bởi rủi ro</b>. Quyết định khó đảo ngược được đưa ra sớm và kỹ. Quyết định dễ đảo ngược được trì hoãn. Quyết định khó đảo ngược mà thiếu thông tin thì làm cho nó dễ đảo ngược hơn. Spike và walking skeleton là hai công cụ học sớm.</li>
+      <li>Kiểm thử gồm <b>verification</b> và <b>validation</b>. Test pyramid là gợi ý về chi phí và tốc độ, không phải định luật. Lập luận “sửa lỗi muộn thì đắt” đúng về cơ chế, nhưng các hệ số cụ thể không nên trích dẫn như sự thật phổ quát.</li>
+      <li><b>DevOps</b> là việc rút ngắn vòng phản hồi giữa thay đổi và hậu quả của nó. Với mỗi rủi ro, hãy đầu tư vào vòng phản hồi có khả năng phát hiện rủi ro đó.</li>
+      <li><b>Definition of Done</b> phải chứa yêu cầu phi chức năng, nếu không chúng sẽ không bao giờ được làm.</li>
+    </ul>
+    <p><b>Chương tiếp theo:</b> <a href="c03.html">1.3 Cấu trúc và thành phần của một ứng dụng phần mềm</a>. Chương này nói về quá trình. Chương 1.3 nói về <em>sản phẩm</em> của quá trình đó: một ứng dụng thực sự gồm những gì ngoài code,
+      từ cấu hình, secret, dependency tới artifact, runtime và state. Đây là những thứ walking skeleton phải đi qua, và là những thứ khiến “chạy được trên máy tôi” khác với “chạy được trên production”.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>Winston W. Royce — “Managing the Development of Large Software Systems”, Proceedings of IEEE WESCON, 1970.</li>
+      <li>Barry W. Boehm — “A Spiral Model of Software Development and Enhancement”, IEEE Computer, 1988. <i>Software Engineering Economics</i>, Prentice Hall, 1981.</li>
+      <li>Laurent Bossavit — <i>The Leprechauns of Software Engineering</i>, Leanpub. Phân tích nguồn gốc các số liệu “chi phí sửa lỗi” (mục 3.4).</li>
+      <li>Kent Beck et al. — <i>Manifesto for Agile Software Development</i>, 2001. <a href="https://agilemanifesto.org/">agilemanifesto.org</a></li>
+      <li>Ken Schwaber, Jeff Sutherland — <i>The Scrum Guide</i>, phiên bản 2020. <a href="https://scrumguides.org/">scrumguides.org</a></li>
+      <li>David J. Anderson — <i>Kanban: Successful Evolutionary Change for Your Technology Business</i>, Blue Hole Press, 2010.</li>
+      <li>Kent Beck — <i>Extreme Programming Explained: Embrace Change</i>, Addison-Wesley, 1999 (2nd ed. 2004).</li>
+      <li>George Fairbanks — <i>Just Enough Software Architecture: A Risk-Driven Approach</i>, Marshall &amp; Brainerd, 2010.</li>
+      <li>Mike Cohn — <i>Succeeding with Agile</i>, Addison-Wesley, 2009. Martin Fowler — “TestPyramid”, martinfowler.com, 2012.</li>
+      <li>Steve Freeman, Nat Pryce — <i>Growing Object-Oriented Software, Guided by Tests</i>, Addison-Wesley, 2009. Walking skeleton.</li>
+      <li>Gene Kim, Jez Humble, Patrick Debois, John Willis — <i>The DevOps Handbook</i>, IT Revolution, 2016. Three Ways.</li>
+      <li>Jim Gray — “A Conversation with Werner Vogels”, ACM Queue, 2006. “You build it, you run it”.</li>
+      <li>ISO/IEC/IEEE 12207 — <i>Systems and software engineering — Software life cycle processes</i>.</li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

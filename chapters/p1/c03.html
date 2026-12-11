@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.3 · Cấu trúc và thành phần của một ứng dụng phần mềm — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.3">
+<article id="content" class="doc">
+
+  <h1>Chương 1.3 · Cấu trúc và thành phần của một ứng dụng phần mềm</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Thời lượng ước tính: 3–4 giờ · Tiên quyết: <a href="c01.html">1.1 Tổng quan về Software Engineering</a></p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Phân biệt được bốn phần logic của một ứng dụng (Presentation, Business Logic, Data Access, Data Store), và phân biệt layer (logic) với tier (vật lý). <span class="level-tag">L1</span></li>
+      <li>Giải thích được sự khác nhau giữa library và framework qua khái niệm Inversion of Control, và hệ quả của nó đối với cấu trúc code. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Phân loại đúng một thành phần của ứng dụng là code, configuration, secret, dependency hay dữ liệu, dựa trên câu hỏi “ai thay đổi nó, khi nào, và nó có khác nhau giữa các môi trường không?”. <span class="level-tag">L2</span></li>
+      <li>Mô tả được chuỗi source → build → artifact → release → run, và giải thích vì sao một artifact nên được build một lần và dùng cho mọi môi trường. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Kiểm kê được state của một ứng dụng: state nằm ở đâu, tồn tại bao lâu, ai nhìn thấy, mất khi nào. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Vẽ được data flow của một luồng nghiệp vụ và chỉ ra mọi bản sao của dữ liệu, cùng nghĩa vụ giữ nhất quán mà mỗi bản sao tạo ra. <span class="level-tag">L3</span></li>
+      <li>So sánh cách tổ chức mã nguồn theo tầng và theo tính năng, và chọn được cách phù hợp cho một bối cảnh cụ thể. <span class="level-tag">L3</span> <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Code chỉ là một phần của ứng dụng. Phần còn lại (cấu hình, secret, dependency, runtime, state) là nơi phần lớn sự cố “chạy được trên máy tôi” bắt nguồn.</p>
+
+    <h3>Ngày đầu tiên trong đội EAP</h3>
+    <p>Bạn vừa gia nhập đội EAP. Bạn clone repository, chạy <code>npm install</code> và nhận lỗi đầu tiên: một dependency yêu cầu phiên bản Node.js mới hơn phiên bản trên máy bạn. Bạn cài lại Node.js. Chạy <code>npm run dev</code>: server khởi động bình thường,
+      nhưng request đầu tiên gây crash với lỗi <code>Cannot read properties of undefined</code> ở sâu trong code truy cập database. Mất một giờ, bạn mới hiểu nguyên nhân: thiếu biến môi trường <code>DATABASE_URL</code>.</p>
+    <p>Bạn hỏi đồng nghiệp. Họ gửi qua chat cả file <code>.env</code> của họ. Trong file đó có API key của nhà cung cấp LLM, là key đang dùng trên production. Server chạy, nhưng database trống: chưa có bảng nào. Bạn được chỉ phải chạy migration.
+      Cuối cùng, chức năng upload báo lỗi vì thư mục lưu file trên máy bạn không tồn tại. Hết hai ngày, bạn mới hỏi được câu đầu tiên cho chatbot trên máy mình.</p>
+    <p>Hãy để ý: <em>không một lỗi nào nằm trong code nghiệp vụ</em>. Phiên bản runtime, cấu hình, secret, schema database, thư mục lưu trữ đều là những phần của ứng dụng không nằm trong các file <code>.ts</code> và <code>.vue</code>.
+      Không ai trong đội thiết kế chúng một cách có chủ đích, nên chúng tồn tại dưới dạng kiến thức trong đầu người và tin nhắn chat. Riêng việc gửi một API key production qua chat còn là một sự cố bảo mật.</p>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>Chương 1.1 đưa ra bốn cấp độ: Code, Component, Application, System. Chương này mở cấp <b>Application</b> ra để xem bên trong có gì. Chương 1.2 nói về quá trình tạo ra phần mềm. Chương này nói về <em>sản phẩm</em> của quá trình đó.
+      Các chương còn lại của Phần I sẽ lần lượt đi sâu vào từng mảnh: client và server (1.4), mạng (1.5, 1.6), API (1.7), backend (1.8), process và runtime (1.9, 1.10), deploy (1.11), môi trường (1.12).</p>
+
+    <h3>Liên hệ với kinh nghiệm của bạn</h3>
+    <p>Nếu bạn đã làm Vue, bạn đã quen với nhiều khái niệm trong chương mà có thể chưa gọi đúng tên. Pinia store là <b>state phía client</b>. File <code>.env</code> với các biến <code>VITE_*</code> là <b>cấu hình được gắn vào lúc build</b>.
+      Lệnh <code>vite build</code> tạo ra <b>artifact</b>. Việc Vue gọi hàm <code>onMounted</code> của bạn là ví dụ của <b>Inversion of Control</b>. Chương này đặt tên cho những thứ bạn đã dùng, giải thích vì sao chúng tồn tại, và chỉ ra những chỗ hiểu nhầm phổ biến có thể dẫn tới sự cố thật.</p>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 Bốn phần logic của một ứng dụng</h3>
+      <p>Gần như mọi ứng dụng nghiệp vụ đều có bốn loại trách nhiệm, dù code có được tổ chức theo cách đó hay không:</p>
+      <table>
+        <thead><tr><th style="width:18%">Phần</th><th>Trách nhiệm</th><th>Trong EAP v0.1</th><th style="width:22%">Không nên chứa</th></tr></thead>
+        <tbody>
+          <tr><td>Presentation</td><td>Hiển thị thông tin và nhận thao tác của người dùng; chuyển request HTTP thành lời gọi tới nghiệp vụ và kết quả thành response</td><td>Vue SPA; các route handler của Express (đọc request, gọi service, trả JSON)</td><td>Quy tắc nghiệp vụ, câu SQL</td></tr>
+          <tr><td>Business Logic</td><td>Các quy tắc của bài toán: ai được làm gì, dữ liệu hợp lệ là gì, quy trình diễn ra thế nào</td><td>“Nhân viên chỉ hỏi được trên tài liệu của tenant mình và phòng ban mình”; “tenant gói Free tối đa 100 câu hỏi mỗi ngày”</td><td>Chi tiết HTTP, chi tiết lưu trữ</td></tr>
+          <tr><td>Data Access</td><td>Chuyển đổi giữa đối tượng trong code và dạng lưu trữ; đóng gói câu truy vấn</td><td>Các hàm repository: <code>findDocumentsByTenant()</code>, <code>insertChunks()</code></td><td>Quyết định nghiệp vụ</td></tr>
+          <tr><td>Data Store</td><td>Lưu trữ bền vững, đảm bảo tính toàn vẹn ở mức dữ liệu</td><td>PostgreSQL; ổ đĩa lưu file upload</td><td>(là hệ thống bên ngoài code của bạn)</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="term" data-term="Business Logic" data-vi="Logic nghiệp vụ">
+        <p><strong>Logic nghiệp vụ (Business Logic, còn gọi là Domain Logic)</strong> — phần code hiện thực các quy tắc của bài toán mà phần mềm giải quyết, độc lập với cách dữ liệu được hiển thị hay lưu trữ. Câu hỏi kiểm tra: nếu thay giao diện web bằng ứng dụng di động, hoặc thay PostgreSQL bằng database khác, quy tắc này có còn đúng không? Nếu còn, nó là logic nghiệp vụ.</p>
+      </aside>
+      <p>Lý do tách bốn phần này không phải để có nhiều thư mục. Mỗi phần <b>thay đổi vì những lý do khác nhau</b>, với tốc độ khác nhau. Giao diện thay đổi theo phản hồi người dùng. Quy tắc nghiệp vụ thay đổi theo chính sách công ty. Cách truy cập dữ liệu thay đổi khi cần tối ưu hiệu năng.
+        Khi ba thứ này nằm lẫn trong một hàm, mỗi thay đổi đều có nguy cơ làm hỏng hai thứ còn lại. Đây cũng là ý tưởng mà Parnas diễn đạt ở mục 3.2.</p>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Đã kiểm tra quyền và validate dữ liệu ở giao diện Vue rồi thì backend không cần làm lại.” <b>Thực tế:</b> mọi thứ chạy trong trình duyệt đều do người dùng kiểm soát. Họ có thể gửi request trực tiếp bằng công cụ như curl, bỏ qua hoàn toàn giao diện.
+          Kiểm tra ở frontend phục vụ <em>trải nghiệm</em> (báo lỗi nhanh, không cần chờ server). Kiểm tra ở backend phục vụ <em>tính đúng và an toàn</em>. <b>Hệ quả nếu hiểu sai:</b> một nhân viên sửa tham số request và đọc được tài liệu của phòng ban khác, hoặc của tenant khác.</p>
+      </aside>
+
+      <h4>Layer và tier</h4>
+      <aside class="callout" data-kind="term" data-term="Layer vs Tier" data-vi="Tầng logic và tầng vật lý">
+        <p><strong>Layer (tầng logic)</strong> — cách phân chia code theo trách nhiệm, bên trong một chương trình. <strong>Tier (tầng vật lý)</strong> — cách phân chia khi triển khai: các phần chạy ở những process hoặc máy khác nhau và giao tiếp qua mạng.</p>
+      </aside>
+      <p>Hai khái niệm thường bị dùng lẫn. Một ứng dụng có thể có ba layer nhưng chỉ chạy trên một tier: một process Node.js chứa cả route handler, service và repository. EAP v0.1 có ba tier: trình duyệt chạy Vue SPA, process API, và PostgreSQL.
+        Dù PostgreSQL chạy trên cùng máy chủ với API, nó vẫn là một process riêng, giao tiếp qua kết nối mạng hoặc socket. Ranh giới tier đắt hơn ranh giới layer: mỗi lần vượt qua nó là một lời gọi mạng, có độ trễ và có thể thất bại.
+        Chương 1.4 sẽ phân tích tier chi tiết. Chương 3.9 trình bày Layered Architecture như một kiểu kiến trúc đầy đủ, với các quy tắc phụ thuộc giữa các layer.</p>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 Module, package, library, framework</h3>
+      <h4>Module và nguyên lý che giấu thông tin</h4>
+      <aside class="callout" data-kind="term" data-term="Module" data-vi="Mô-đun">
+        <p><strong>Mô-đun (Module)</strong> — một đơn vị code có ranh giới rõ ràng: một phần công khai (interface) cho phần còn lại của chương trình dùng, và một phần bên trong được che giấu. Trong TypeScript, mỗi file là một module theo nghĩa ngôn ngữ. Nhưng theo nghĩa thiết kế, một module thường là một nhóm file có chung một trách nhiệm và một interface.</p>
+      </aside>
+      <p>Bài báo năm 1972 của David Parnas, “On the Criteria To Be Used in Decomposing Systems into Modules”, so sánh hai cách chia cùng một chương trình thành module. Cách thứ nhất chia theo <em>các bước xử lý</em>: đọc input, xử lý, sắp xếp, xuất kết quả. Cách thứ hai chia theo <em>các quyết định thiết kế có khả năng thay đổi</em>,
+        và mỗi module che giấu một quyết định như vậy khỏi các module khác. Parnas chỉ ra rằng cách thứ hai chịu thay đổi tốt hơn nhiều: khi một quyết định thay đổi (ví dụ cách lưu dữ liệu trong bộ nhớ), chỉ một module phải sửa.</p>
+      <aside class="callout" data-kind="term" data-term="Information Hiding" data-vi="Che giấu thông tin">
+        <p><strong>Che giấu thông tin (Information Hiding)</strong> — nguyên lý chia module sao cho mỗi module che giấu một quyết định thiết kế có khả năng thay đổi phía sau interface của nó. Các module khác chỉ phụ thuộc vào interface, không phụ thuộc vào quyết định bên trong.</p>
+      </aside>
+      <aside class="callout" data-kind="principle">
+        <p><b>Chia module theo những gì có khả năng thay đổi, không theo các bước của luồng xử lý.</b> Ví dụ với EAP: “nhà cung cấp LLM nào và gọi API của họ ra sao” là một quyết định sẽ thay đổi. Vì vậy nó nên được che giấu trong một module <code>llm-client</code>. Module Chat chỉ biết interface “gửi prompt, nhận câu trả lời”.
+          Đây chính là phương án B trong mục 7.1 của <a href="c01.html">Chương 1.1</a>, giờ được giải thích bằng nguyên lý.
+          <br><b>Ngoại lệ:</b> che giấu một thứ không bao giờ thay đổi chỉ thêm một lớp gián tiếp vô ích. Nghệ thuật nằm ở việc đoán đúng thứ gì sẽ thay đổi, và đó là việc cần kinh nghiệm cùng hiểu biết về nghiệp vụ.</p>
+      </aside>
+      <p><b>Package</b> là đơn vị phân phối: một nhóm module được đóng gói, đặt tên và gắn phiên bản để chia sẻ, ví dụ một package npm. Một package có thể là library hoặc framework.</p>
+
+      <h4>Library, framework và Inversion of Control</h4>
+      <aside class="callout" data-kind="term" data-term="Inversion of Control" data-vi="Đảo ngược quyền điều khiển">
+        <p><strong>Đảo ngược quyền điều khiển (Inversion of Control, IoC)</strong> — tình huống trong đó không phải code của bạn gọi code bên ngoài, mà code bên ngoài (framework) gọi code của bạn vào những thời điểm nó quyết định. Nguyên lý này thường được tóm tắt bằng câu “Don't call us, we'll call you” (nguyên lý Hollywood).</p>
+      </aside>
+      <p>Martin Fowler dùng IoC làm tiêu chí chính để phân biệt library và framework. Với <b>library</b>, code của bạn nắm quyền điều khiển: bạn quyết định khi nào gọi hàm nào. Với <b>framework</b>, framework nắm quyền điều khiển: nó định nghĩa bộ khung xử lý, và bạn điền code vào những chỗ nó chừa ra.</p>
+      <pre><code>// Library: code của bạn gọi thư viện, vào lúc bạn quyết định
+import { format } from "date-fns";
+const label = format(new Date(), "yyyy-MM-dd");
+
+// Framework (Express): framework gọi code của bạn
+// Express quyết định khi nào hàm này chạy: sau khi nhận request khớp route
+// và sau khi các middleware phía trước (ví dụ requireAuth) đã gọi next()
+app.post("/documents", requireAuth, async (req, res) =&gt; {
+  const doc = await documentService.upload(req.user, req.file);
+  res.status(201).json(doc);
+});
+
+// Framework (Vue): Vue gọi hàm của bạn sau khi component được gắn vào DOM
+onMounted(() =&gt; {
+  loadConversations();
+});</code></pre>
+      <p>Phân biệt này có hệ quả kiến trúc trực tiếp:</p>
+      <ul>
+        <li><b>Framework định hình cấu trúc code của bạn.</b> Express quyết định code xử lý request có dạng <code>(req, res, next)</code>. Vue quyết định code giao diện được chia thành component với vòng đời cố định. Thay một library thường chỉ ảnh hưởng những chỗ gọi nó. Thay một framework thường đồng nghĩa với viết lại một phần lớn ứng dụng.</li>
+        <li>Vì vậy, <b>chọn framework là một quyết định kiến trúc khó đảo ngược</b>, còn chọn library thường thì không. Đây là lý do trong bảng quyết định của Chương 1.2, framework frontend được xếp “khó đảo ngược”.</li>
+        <li>Nếu logic nghiệp vụ được viết trực tiếp trong route handler, dùng <code>req</code> và <code>res</code>, thì logic nghiệp vụ bị trói vào Express. Nếu nó nằm trong một service nhận dữ liệu thuần và trả dữ liệu thuần, thì có thể gọi nó từ HTTP, từ một job chạy nền hay từ test, mà không cần Express.
+          Ví dụ trên làm đúng điều này: handler chỉ chuyển đổi request thành lời gọi <code>documentService.upload()</code>. Các kiến trúc như Clean Architecture (3.11) và Hexagonal (3.12) sẽ phát triển ý này thành quy tắc.</li>
+      </ul>
+      <aside class="callout" data-kind="context">
+        <p>Ranh giới library và framework không phải lúc nào cũng rõ. Vue có thể dùng như library (gắn một component vào một trang có sẵn) hoặc như framework (toàn bộ SPA). Express là một framework “mỏng”: nó điều khiển luồng request nhưng không áp đặt cách tổ chức thư mục. NestJS là framework “dày”: nó áp đặt cả module, dependency injection và cấu trúc thư mục.
+          Framework càng dày thì càng tiết kiệm quyết định cho bạn, nhưng càng khó thoát ra.</p>
+      </aside>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 Configuration, secret và dependency</h3>
+      <h4>Configuration</h4>
+      <aside class="callout" data-kind="term" data-term="Configuration" data-vi="Cấu hình">
+        <p><strong>Cấu hình (Configuration)</strong> — theo định nghĩa của The Twelve-Factor App, là mọi thứ có khả năng khác nhau giữa các lần triển khai (development, staging, production, hoặc giữa các khách hàng): địa chỉ database, thông tin truy cập dịch vụ ngoài, các giá trị như giới hạn kích thước file.</p>
+      </aside>
+      <p>Định nghĩa này giúp trả lời một câu hỏi thực tế: một giá trị nên nằm trong code hay trong cấu hình? Câu hỏi kiểm tra là: <b>giá trị này có khác nhau giữa các môi trường không?</b> Nếu có, nó là cấu hình. Nếu không, nó thường nên nằm trong code, nơi có review, có test và có lịch sử thay đổi.
+        Ví dụ: tên các vai trò người dùng (<code>admin</code>, <code>member</code>) không khác nhau giữa các môi trường, nên là code. Địa chỉ database thì khác, nên là cấu hình.</p>
+      <p>The Twelve-Factor App (yếu tố III) khuyến nghị lưu cấu hình trong <b>biến môi trường</b>, vì chúng tách khỏi code, không vô tình bị commit, và được mọi ngôn ngữ và hệ điều hành hỗ trợ. Một cấu hình tốt cần được <b>kiểm tra ngay khi khởi động</b>, để ứng dụng dừng với thông báo rõ ràng thay vì crash ở request đầu tiên như câu chuyện mở đầu:</p>
+      <pre><code>// src/config.ts: đọc và kiểm tra cấu hình một lần, khi khởi động
+export type Config = {
+  databaseUrl: string;
+  llmApiKey: string;
+  fileStoragePath: string;
+  sessionSecret: string;
+  maxUploadMb: number;
+};
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Thiếu biến môi trường ${name}`);
+  return value;
+}
+
+export function loadConfig(): Config {
+  const maxUploadMb = Number(process.env.MAX_UPLOAD_MB ?? "50");
+  if (!Number.isInteger(maxUploadMb) || maxUploadMb &lt;= 0 || maxUploadMb &gt; 200) {
+    throw new Error(`MAX_UPLOAD_MB không hợp lệ: ${process.env.MAX_UPLOAD_MB}`);
+  }
+  const sessionSecret = required("SESSION_SECRET");
+  if (sessionSecret.length &lt; 32) {
+    // Không in giá trị của secret ra log, chỉ nói nó sai ở đâu
+    throw new Error("SESSION_SECRET phải dài ít nhất 32 ký tự");
+  }
+  return {
+    databaseUrl: required("DATABASE_URL"),
+    llmApiKey: required("LLM_API_KEY"),
+    fileStoragePath: required("FILE_STORAGE_PATH"),
+    sessionSecret,
+    maxUploadMb,
+  };
+}
+
+// src/main.ts
+const config = loadConfig(); // dừng ngay nếu thiếu hoặc sai
+// ...truyền config cho các module cần nó, thay vì để mỗi nơi tự đọc process.env</code></pre>
+      <aside class="callout" data-kind="practice">
+        <p>Ba thực hành đi kèm: (1) đọc cấu hình ở <b>một chỗ duy nhất</b> và truyền xuống, thay vì gọi <code>process.env</code> rải rác khắp code; (2) commit một file <code>.env.example</code> liệt kê tên mọi biến cần thiết với giá trị giả hoặc để trống, còn file <code>.env</code> thật nằm trong <code>.gitignore</code>;
+          (3) dùng một thư viện kiểm tra schema (như zod) khi số biến cấu hình tăng lên. Đoạn code trên viết tay để thấy rõ cơ chế.</p>
+      </aside>
+
+      <h4>Secret</h4>
+      <aside class="callout" data-kind="term" data-term="Secret" data-vi="Thông tin bí mật">
+        <p><strong>Secret</strong> — loại cấu hình cấp quyền truy cập: mật khẩu database, API key, khóa ký session, khóa mã hóa. Ai có secret là có quyền mà secret đó đại diện, bất kể họ là ai.</p>
+      </aside>
+      <p>Secret là cấu hình, nhưng cần được đối xử khác: không bao giờ commit vào repository, không gửi qua chat, không in ra log, và mỗi môi trường có secret riêng. Một phép thử do The Twelve-Factor App đề xuất: <b>nếu repository bị công khai ngay lúc này, có thông tin truy cập nào bị lộ không?</b></p>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Xóa secret khỏi code không xóa nó khỏi lịch sử Git.</b> Mọi commit cũ vẫn chứa nó, và mọi bản clone của repository cũng vậy. Khi một secret đã bị commit hoặc gửi đi, cách xử lý đúng là <b>thu hồi và tạo secret mới</b> (rotate), không phải xóa dòng code. Viết lại lịch sử Git chỉ là bước phụ, vì không thể thu hồi những bản clone đã có.
+          Câu chuyện mở đầu cũng vậy: API key production đã được gửi qua chat thì phải được thay ngay.</p>
+      </aside>
+      <p>Cấp độ cơ bản là biến môi trường cộng với kỷ luật ở trên. Các hệ thống lớn hơn dùng dịch vụ quản lý secret chuyên dụng, có phân quyền, ghi log truy cập và tự động xoay vòng. Chương 6.8 sẽ trình bày chủ đề này trong kiến trúc bảo mật.</p>
+
+      <h4>Dependency</h4>
+      <p>Chương 1.1 định nghĩa dependency theo nghĩa rộng. Ở đây ta xét một loại cụ thể: <b>package bên thứ ba</b> mà ứng dụng dùng. Một package khai báo trực tiếp trong <code>package.json</code> là <b>dependency trực tiếp</b>. Mỗi package đó lại có dependency của riêng nó, gọi là <b>dependency bắc cầu</b>.</p>
+      <aside class="callout" data-kind="term" data-term="Transitive Dependency" data-vi="Dependency bắc cầu">
+        <p><strong>Dependency bắc cầu (Transitive Dependency)</strong> — package mà ứng dụng không khai báo trực tiếp, nhưng được cài vì một dependency trực tiếp (hoặc bắc cầu khác) cần nó. Bạn chịu rủi ro của nó dù chưa bao giờ chọn nó.</p>
+      </aside>
+      <p>Một ứng dụng Node.js với vài chục dependency trực tiếp thường kéo theo hàng trăm tới hàng nghìn package bắc cầu. Bạn có thể tự kiểm tra trong project của mình bằng <code>npm ls --all</code>.</p>
+      <aside class="callout" data-kind="term" data-term="Semantic Versioning" data-vi="Đánh phiên bản ngữ nghĩa">
+        <p><strong>Đánh phiên bản ngữ nghĩa (Semantic Versioning, semver)</strong> — quy ước phiên bản dạng <code>MAJOR.MINOR.PATCH</code>: tăng MAJOR khi thay đổi không tương thích ngược, MINOR khi thêm tính năng tương thích ngược, PATCH khi sửa lỗi tương thích ngược.</p>
+      </aside>
+      <p>Trong <code>package.json</code>, khai báo <code>"express": "^4.19.2"</code> nghĩa là “chấp nhận mọi phiên bản từ 4.19.2 tới dưới 5.0.0”. Khai báo <code>~4.19.2</code> nghĩa là “từ 4.19.2 tới dưới 4.20.0”. Với phiên bản <code>0.x</code>, dấu <code>^</code> hẹp hơn: <code>^0.4.2</code> chỉ chấp nhận tới dưới 0.5.0, vì semver coi giai đoạn 0.x là chưa ổn định.
+        Semver là một <em>cam kết của người phát hành</em>, không phải bảo đảm kỹ thuật. Một bản PATCH vẫn có thể làm hỏng ứng dụng của bạn, nếu bạn dựa vào một hành vi mà người phát hành coi là lỗi (định luật Hyrum, Chương 1.1).</p>
+      <aside class="callout" data-kind="term" data-term="Lockfile" data-vi="File khóa phiên bản">
+        <p><strong>Lockfile</strong> (ví dụ <code>package-lock.json</code>) — file ghi lại phiên bản chính xác của <em>mọi</em> package đã cài, kể cả bắc cầu, cùng mã kiểm tra toàn vẹn của chúng. Nhờ nó, mọi máy và mọi lần build cài ra cùng một cây dependency.</p>
+      </aside>
+      <p>Không có lockfile, hai lần <code>npm install</code> cách nhau một tuần có thể cài ra hai cây dependency khác nhau, vì một package bắc cầu vừa phát hành bản mới trong phạm vi <code>^</code>. Trong CI, nên dùng <code>npm ci</code> thay vì <code>npm install</code>: lệnh này cài đúng theo lockfile và báo lỗi nếu lockfile không khớp với <code>package.json</code>.</p>
+      <aside class="callout" data-kind="case">
+        <p><b>Hai sự cố thật về dependency.</b> Tháng 3/2016, tác giả của package <code>left-pad</code> (khoảng mười dòng code để thêm ký tự vào đầu chuỗi) gỡ khoảng 250 package của mình khỏi npm sau một tranh chấp về tên package. Hàng nghìn project, kể cả những công cụ phổ biến như Babel, dùng <code>left-pad</code> qua dependency bắc cầu và bị lỗi build ngay lập tức.
+          npm sau đó khôi phục package và thay đổi chính sách gỡ package.</p>
+        <p>Tháng 11/2018, package <code>event-stream</code>, được dùng rất rộng rãi, được tác giả chuyển quyền duy trì cho một người lạ đã đề nghị giúp đỡ. Người này thêm một dependency mới, <code>flatmap-stream</code>, chứa mã độc được mã hóa, nhắm vào ví bitcoin Copay.
+          Mã độc chỉ được phát hiện sau nhiều tuần.</p>
+        <p><b>Bài học:</b> mỗi dependency là một quyết định tin tưởng vào người khác, và mỗi dependency bắc cầu là một quyết định tin tưởng mà bạn không trực tiếp đưa ra. Lockfile bảo vệ trước thay đổi bất ngờ, nhưng không bảo vệ nếu phiên bản bị khóa đã chứa mã độc. Cần thêm kiểm tra lỗ hổng (<code>npm audit</code> hoặc công cụ tương đương) và cân nhắc trước khi thêm một dependency cho một việc nhỏ.</p>
+      </aside>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 Build, artifact, release, runtime</h3>
+      <p>The Twelve-Factor App (yếu tố V) tách việc đưa code lên chạy thành ba bước riêng biệt:</p>
+      <ol>
+        <li><b>Build:</b> biến mã nguồn thành một gói chạy được. Cài dependency theo lockfile, biên dịch TypeScript, bundle frontend. Kết quả là một <b>artifact</b>.</li>
+        <li><b>Release:</b> ghép artifact với cấu hình của một môi trường cụ thể. Mỗi release có một định danh (phiên bản, thời điểm) và không được sửa sau khi tạo. Muốn thay đổi thì tạo release mới.</li>
+        <li><b>Run:</b> khởi chạy release thành process trên một <b>runtime</b>.</li>
+      </ol>
+      <aside class="callout" data-kind="term" data-term="Build Artifact" data-vi="Sản phẩm build">
+        <p><strong>Sản phẩm build (Build Artifact)</strong> — kết quả của bước build, ở dạng có thể triển khai: thư mục <code>dist/</code>, một file nén, một container image. Artifact nên <b>bất biến</b>: một khi đã build thì không sửa, và cùng một artifact được đưa qua mọi môi trường.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Runtime" data-vi="Môi trường thực thi">
+        <p><strong>Môi trường thực thi (Runtime)</strong> — mọi thứ cần có để artifact chạy được: trình thông dịch hoặc máy ảo (Node.js với một phiên bản cụ thể), hệ điều hành, thư viện hệ thống, và các tài nguyên như thư mục, cổng mạng. Chương 1.10 sẽ đi sâu vào runtime, bộ nhớ và concurrency.</p>
+      </aside>
+      <aside class="callout" data-kind="principle">
+        <p><b>Build một lần, dùng cho mọi môi trường.</b> Nếu staging và production được build riêng, thì thứ chạy trên production không phải là thứ đã được kiểm thử trên staging. Chúng có thể khác nhau vì một dependency vừa đổi phiên bản, một biến build khác nhau, hay một máy build có cấu hình khác.
+          Khi artifact giống nhau và chỉ cấu hình khác nhau, mọi khác biệt giữa hai môi trường nằm gọn trong một danh sách biến có thể so sánh được.
+          <br><b>Ngoại lệ:</b> có những thứ buộc phải gắn lúc build. Với frontend, đó là trường hợp ở mục tiếp theo.</p>
+      </aside>
+      <p>Phiên bản runtime cũng là một phụ thuộc. Lỗi đầu tiên trong câu chuyện mở đầu đến từ phiên bản Node.js. Có thể khai báo phiên bản cần dùng trong trường <code>engines</code> của <code>package.json</code> hoặc file <code>.nvmrc</code>. Cách triệt để hơn là đóng gói cả runtime vào artifact bằng container image, sẽ học ở Chương 1.11.</p>
+
+      <h4>Trường hợp riêng của frontend: mọi thứ trong bundle đều công khai</h4>
+      <p>Với Vite, các biến môi trường có tiền tố <code>VITE_</code> được đưa vào code phía client qua <code>import.meta.env</code>. Vite thay thế chúng bằng giá trị thật <b>tại thời điểm build</b>. Hai hệ quả:</p>
+      <ul>
+        <li><b>Không có biến <code>VITE_*</code> nào là bí mật.</b> Giá trị của nó nằm trong file JavaScript được gửi tới mọi trình duyệt. Ai cũng đọc được bằng công cụ developer. Tiền tố <code>VITE_</code> tồn tại chính để ngăn bạn vô tình đưa các biến khác (như mật khẩu database trong cùng file <code>.env</code>) vào bundle.</li>
+        <li><b>Cấu hình frontend bị gắn vào artifact</b>, mâu thuẫn với nguyên lý “build một lần”. Muốn chạy cùng bundle trên staging và production với địa chỉ API khác nhau, có hai cách. (1) Build riêng cho mỗi môi trường, chấp nhận vi phạm nguyên lý. (2) Để frontend tải một file cấu hình (ví dụ <code>/config.json</code>) lúc khởi động, file này được tạo theo môi trường khi deploy.
+          Cách (2) giữ được artifact bất biến nhưng thêm một request và một chút phức tạp. Nhiều đội chọn cách đơn giản hơn: dùng đường dẫn tương đối (<code>/api</code>) để không cần cấu hình địa chỉ API.</li>
+      </ul>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Đặt API key của LLM vào <code>VITE_LLM_API_KEY</code> để frontend gọi thẳng nhà cung cấp, đỡ phải qua backend.” <b>Thực tế:</b> key đó được gửi tới mọi người dùng. Bất kỳ ai cũng có thể dùng nó để gọi LLM bằng tài khoản của công ty bạn.
+          <b>Hệ quả:</b> hóa đơn tăng vọt, và mọi kiểm soát quota, cách ly tenant ở backend bị bỏ qua. Lời gọi tới dịch vụ cần secret phải đi qua backend.</p>
+      </aside>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 State: nằm ở đâu, tồn tại bao lâu</h3>
+      <p>Chương 1.1 định nghĩa state là thông tin hệ thống ghi nhớ giữa các lần xử lý. Ở cấp ứng dụng, câu hỏi quan trọng không phải “có state không” (ứng dụng hữu ích nào cũng có) mà là <b>state nằm ở đâu</b>.</p>
+      <aside class="callout" data-kind="term" data-term="Stateless vs Stateful" data-vi="Không giữ trạng thái và giữ trạng thái">
+        <p><strong>Stateless (không giữ trạng thái)</strong> — một process hoặc thành phần không giữ thông tin nào giữa các request trong bộ nhớ của chính nó. Mọi thông tin cần nhớ được đọc từ request hoặc từ một nơi lưu trữ bên ngoài. <strong>Stateful (giữ trạng thái)</strong> — thành phần giữ thông tin giữa các request, và kết quả xử lý phụ thuộc vào thông tin đó.</p>
+      </aside>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Ứng dụng stateless là ứng dụng không có state.” <b>Thực tế:</b> một API server stateless vẫn xử lý người dùng, hội thoại, tài liệu. Nó chỉ không giữ chúng <em>trong bộ nhớ process</em>, mà đẩy chúng ra database hoặc nơi lưu trữ khác.
+          “Stateless” mô tả một thành phần, không mô tả cả hệ thống. State không biến mất. Nó được dời tới nơi được thiết kế để giữ state: bền vững, dùng chung và có sao lưu. Theo The Twelve-Factor App (yếu tố VI), process nên stateless và không chia sẻ gì với nhau. Dữ liệu cần tồn tại lâu phải nằm ở một dịch vụ lưu trữ bên ngoài.</p>
+      </aside>
+      <p>Vì sao muốn process stateless? Vì process sẽ chết: khi deploy phiên bản mới, khi crash, khi máy chủ khởi động lại. Nếu state nằm trong bộ nhớ process, nó mất theo. Ngoài ra, khi chạy nhiều instance để chịu tải lớn hơn, request của cùng một người dùng có thể tới các instance khác nhau.
+        Nếu state nằm trong bộ nhớ của instance A, instance B không thấy nó. Chương 4.5 và 4.6 sẽ phân tích việc này khi nói về scale.</p>
+      <p>Bảng kiểm kê state của EAP v0.1:</p>
+      <table>
+        <thead><tr><th style="width:17%">Nơi giữ state</th><th>Ví dụ trong EAP</th><th>Tồn tại tới khi</th><th>Ai thấy</th><th style="width:24%">Lưu ý</th></tr></thead>
+        <tbody>
+          <tr><td>Bộ nhớ client (Pinia)</td><td>Câu hỏi đang gõ, hội thoại đang mở, trạng thái sidebar</td><td>Tải lại trang hoặc đóng tab</td><td>Chỉ tab đó</td><td>Mất khi tải lại trang là bình thường với state tạm</td></tr>
+          <tr><td>Lưu trữ trình duyệt (localStorage, cookie)</td><td>Theme, cookie chứa session ID</td><td>Người dùng xóa dữ liệu trình duyệt</td><td>Chỉ trình duyệt đó</td><td>Người dùng sửa được, nên không được tin cho quyết định bảo mật</td></tr>
+          <tr><td>URL</td><td><code>/chat/{conversationId}</code>, bộ lọc tài liệu</td><td>Theo đường link</td><td>Ai có link</td><td>Chia sẻ và đánh dấu được; người nhận link vẫn phải được kiểm tra quyền</td></tr>
+          <tr><td>Bộ nhớ process API</td><td>Connection pool, cache tạm</td><td>Process khởi động lại</td><td>Chỉ process đó</td><td>Chỉ chứa thứ có thể mất mà không sai nghiệp vụ</td></tr>
+          <tr><td>Database</td><td>Tenant, người dùng, tài liệu, đoạn và vector, hội thoại, session</td><td>Bị xóa có chủ đích</td><td>Mọi process API</td><td>Nơi giữ state nghiệp vụ chính; được sao lưu</td></tr>
+          <tr><td>Ổ đĩa server</td><td>File gốc được upload</td><td>Bị xóa, hoặc ổ đĩa hỏng</td><td>Chỉ các process trên máy đó</td><td>Gắn với một máy cụ thể; sẽ thành vấn đề khi có nhiều server</td></tr>
+          <tr><td>Hệ thống bên ngoài</td><td>Quota và hóa đơn tại nhà cung cấp LLM</td><td>Theo nhà cung cấp</td><td>Nhà cung cấp</td><td>Không kiểm soát trực tiếp</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="case">
+        <p><b>Session trong bộ nhớ: một lỗi phổ biến.</b> Thư viện <code>express-session</code> mặc định lưu session trong bộ nhớ process (MemoryStore). Tài liệu chính thức của nó cảnh báo rõ: MemoryStore không được thiết kế cho production, rò rỉ bộ nhớ trong hầu hết trường hợp, và không hoạt động khi có nhiều hơn một process.
+          Với cấu hình mặc định, mỗi lần deploy EAP sẽ đăng xuất mọi người dùng. Vì vậy EAP v0.1 lưu session trong PostgreSQL, nơi đã có sẵn, thay vì thêm một hệ thống lưu trữ mới.</p>
+      </aside>
+
+      <h4>LLM không nhớ gì: lịch sử hội thoại là state của chúng ta</h4>
+      <p>Các API chat completion phổ biến của nhà cung cấp LLM là stateless: mỗi request phải gửi kèm toàn bộ ngữ cảnh mà model cần, kể cả các lượt hội thoại trước. Model không “nhớ” câu hỏi trước của người dùng. Ứng dụng của bạn phải lưu lịch sử và gửi lại nó mỗi lần. Ba hệ quả kiến trúc:</p>
+      <ul>
+        <li>Lịch sử hội thoại là <b>state của EAP</b>, nằm trong database của EAP, và phải được cách ly theo tenant như mọi dữ liệu khác.</li>
+        <li>Mỗi lượt hỏi gửi lại toàn bộ lịch sử, nên <b>chi phí và độ trễ tăng theo độ dài hội thoại</b>. Phải có chiến lược cắt bớt hoặc tóm tắt lịch sử. Chủ đề này được trình bày ở Chương 8.5 (Context Engineering) và 8.22 (chi phí và độ trễ).</li>
+        <li>Một số nhà cung cấp có tùy chọn lưu hội thoại phía họ. Khi dùng tùy chọn đó, state không biến mất mà chuyển sang hệ thống của bên thứ ba. Đây là một quyết định về <b>nơi đặt dữ liệu</b>, liên quan trực tiếp tới ràng buộc về khu vực lưu trữ dữ liệu của EAP.</li>
+      </ul>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 Data flow bên trong ứng dụng</h3>
+      <p>Chương 1.1 giới thiệu data flow ở cấp hệ thống. Ở cấp ứng dụng, vẽ data flow của một luồng nghiệp vụ giúp trả lời ba câu hỏi: dữ liệu đi qua những phần nào, nó bị biến đổi ra sao, và <b>nó bị sao chép thành bao nhiêu bản, ở đâu</b>.</p>
+      <p>Câu hỏi thứ ba thường bị bỏ qua, nhưng là câu quan trọng nhất về lâu dài. Với luồng upload tài liệu của EAP, một file PDF tạo ra các bản sao sau:</p>
+      <ol>
+        <li>File gốc trên ổ đĩa server.</li>
+        <li>Một bản ghi metadata trong bảng <code>documents</code> (tên file, tenant, phòng ban, trạng thái).</li>
+        <li>Text của từng đoạn được gửi tới API embedding của nhà cung cấp, tức một bản sao ở hệ thống bên thứ ba, dù có thể chỉ tạm thời tùy chính sách lưu trữ của họ.</li>
+        <li>Text của các đoạn được lưu trong bảng <code>chunks</code>.</li>
+        <li>Vector của các đoạn, một dạng <em>dẫn xuất</em> từ text, cũng lưu trong <code>chunks</code>.</li>
+        <li>Về sau, khi người dùng hỏi, một số đoạn được đưa vào prompt gửi tới LLM, và trích dẫn từ chúng được lưu trong lịch sử hội thoại.</li>
+      </ol>
+      <aside class="callout" data-kind="principle">
+        <p><b>Mỗi bản sao của dữ liệu là một nghĩa vụ giữ nhất quán.</b> Khi admin cập nhật hoặc xóa tài liệu, mọi bản sao phải được cập nhật hoặc xóa theo. Bản sao nào bị quên sẽ tạo ra lỗi đúng như chuyện “chatbot trả lời theo chính sách cũ” ở <a href="c01.html">Chương 1.1</a>.
+          Với mỗi bản sao, phải trả lời được: nó được tạo ra từ đâu, ai cập nhật nó khi bản gốc đổi, và cần nhất quán ngay lập tức hay có thể trễ.
+          <br><b>Ngoại lệ:</b> có những bản sao <em>cố ý</em> không cập nhật theo bản gốc, ví dụ trích dẫn trong lịch sử hội thoại phản ánh tài liệu tại thời điểm trả lời. Đó là một quyết định nghiệp vụ cần được nêu rõ, không phải một thiếu sót.</p>
+      </aside>
+      <p>Bản sao số 3 còn có một khía cạnh khác: dữ liệu khách hàng rời khỏi hệ thống của bạn. Nếu một tenant yêu cầu dữ liệu không được ra khỏi một khu vực địa lý, thì lựa chọn nhà cung cấp embedding và LLM, cùng vị trí máy chủ của họ, trở thành một ràng buộc kiến trúc chứ không chỉ là chuyện giá và chất lượng.
+        Chương 2.10 sẽ phân tích các mức nhất quán dữ liệu. Phần VIII sẽ xây pipeline RAG đầy đủ.</p>
+    </div>
+
+    <!-- 3.7 -->
+    <div class="concept">
+      <h3>3.7 Tổ chức mã nguồn: theo tầng hay theo tính năng</h3>
+      <p>Cùng một backend có thể được tổ chức theo hai cách:</p>
+      <pre><code>// Theo tầng (package by layer)          // Theo tính năng (package by feature)
+src/                                       src/
+  routes/                                    documents/
+    documents.ts                               documents.routes.ts
+    chat.ts                                    documents.service.ts
+    users.ts                                   documents.repository.ts
+  services/                                    text-extraction.ts
+    documentService.ts                       chat/
+    chatService.ts                             chat.routes.ts
+    userService.ts                             chat.service.ts
+  repositories/                                prompt-builder.ts
+    documentRepository.ts                      llm-client.ts
+    chatRepository.ts                        identity/
+    userRepository.ts                          ...
+  config.ts                                  shared/
+  db.ts                                        config.ts
+                                               db.ts</code></pre>
+      <p><b>Theo tầng</b> làm nổi bật cấu trúc kỹ thuật: nhìn vào là biết đâu là route, đâu là service. Cách này dễ học và nhất quán. Nhưng một thay đổi cho tính năng “tài liệu” thường phải sửa file ở ba thư mục. Ranh giới giữa các tính năng thì vô hình: <code>chatService</code> có thể gọi thẳng <code>documentRepository</code> mà không ai để ý.</p>
+      <p><b>Theo tính năng</b> làm nổi bật cấu trúc nghiệp vụ: nhìn vào là biết hệ thống làm những gì. Code thay đổi cùng nhau thì nằm cùng nhau. Ranh giới giữa các tính năng hiện rõ, nên có thể đặt quy tắc kiểu “module chat chỉ được dùng những gì module documents xuất ra”. Đổi lại, phải quyết định cái gì là “shared”, và thư mục <code>shared/</code> dễ trở thành nơi chứa mọi thứ không biết để đâu.</p>
+      <aside class="callout" data-kind="opinion">
+        <p>Với một backend sẽ lớn dần như EAP, tôi khuyến nghị <b>chia theo tính năng ở cấp ngoài cùng, và theo tầng bên trong mỗi tính năng</b>, như cây thư mục bên phải. Lý do: thay đổi trong thực tế thường đi theo tính năng, và ranh giới tính năng rõ ràng là điều kiện để sau này tách module (Chương 3.10, Modular Monolith).
+          Với project nhỏ, ít tính năng, chia theo tầng hoàn toàn chấp nhận được. Tranh luận về cấu trúc thư mục ở quy mô đó thường không đáng thời gian.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 Giải phẫu một ứng dụng: từ mã nguồn tới process đang chạy</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  subgraph SRC["Repository"]
+    CODE["Code<br/>TS · Vue · SQL migration"]
+    MAN["Khai báo dependency<br/>package.json · lockfile"]
+    EX[".env.example<br/>tên biến, không có giá trị"]
+  end
+  REG[("npm registry")] -- "package theo lockfile" --> BUILD
+  CODE --> BUILD["Build<br/>npm ci · tsc · vite build"]
+  MAN --> BUILD
+  BUILD --> ART["Artifact bất biến<br/>dist/ · image"]
+  ART --> REL["Release<br/>artifact + cấu hình"]
+  CFG["Cấu hình theo môi trường<br/>DATABASE_URL · MAX_UPLOAD_MB"] --> REL
+  SEC["Secret<br/>LLM_API_KEY · SESSION_SECRET"] --> REL
+  REL --> RUN["Run<br/>process Node.js"]
+  RT["Runtime<br/>phiên bản Node.js · hệ điều hành"] --- RUN
+  RUN <--> DB[("PostgreSQL<br/>state bền vững")]
+  RUN <--> FS[("Ổ đĩa<br/>file upload")]
+  classDef secret fill:#fde2e1,stroke:#c0362c,color:#1d2026
+  classDef artifact fill:#e3f1e6,stroke:#2f7a45,color:#1d2026
+  class SEC secret
+  class ART artifact
+      </pre>
+      <figcaption>Code chỉ là một trong nhiều đầu vào. Repository chứa tên các biến cấu hình, không chứa giá trị. Secret chỉ gặp artifact ở bước release.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Mỗi lỗi trong câu chuyện mở đầu tương ứng với một ô trên sơ đồ: phiên bản Node.js (Runtime), thiếu <code>DATABASE_URL</code> (Cấu hình), API key gửi qua chat (Secret), database chưa có bảng (state trong PostgreSQL chưa được tạo bằng migration), thư mục upload không tồn tại (Ổ đĩa).
+      Muốn người mới chạy được ứng dụng trong một giờ thay vì hai ngày, mọi ô trên sơ đồ phải được mô tả hoặc tự động hóa: <code>.nvmrc</code> cho runtime, <code>.env.example</code> cho cấu hình, kiểm tra cấu hình lúc khởi động, lệnh migration, và ứng dụng tự tạo thư mục lưu trữ hoặc báo lỗi rõ ràng.</p>
+    <p>Hướng của mũi tên cũng quan trọng: cấu hình và secret đi vào ở bước <em>release</em>, không phải bước <em>build</em>. Nhờ vậy cùng một artifact chạy được ở mọi môi trường, và secret không bao giờ nằm trong artifact. Frontend dùng biến <code>VITE_*</code> là ngoại lệ đã phân tích ở mục 3.4.</p>
+
+    <h3>4.2 Library và framework: ai gọi ai</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  subgraph LIB["Library — code của bạn nắm quyền điều khiển"]
+    direction TB
+    A1["Code của bạn"] -- "gọi khi cần" --> L1["date-fns.format()"]
+    A1 -- "gọi khi cần" --> L2["thư viện đọc PDF"]
+  end
+  subgraph FW["Framework — framework nắm quyền điều khiển"]
+    direction TB
+    F1["Express<br/>nhận request, chạy middleware"] -- "gọi" --> H1["handler của bạn"]
+    F2["Vue<br/>tạo component, theo dõi state"] -- "gọi" --> H2["onMounted() của bạn"]
+    H1 -- "vẫn gọi được" --> L3["library"]
+  end
+  LIB ~~~ FW
+      </pre>
+      <figcaption>Với library, mũi tên đi từ code của bạn ra ngoài. Với framework, mũi tên đi từ framework vào code của bạn. Đó là ý nghĩa của “đảo ngược quyền điều khiển”.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Bên trong code mà framework gọi, bạn vẫn dùng library bình thường. Vì vậy một ứng dụng thật luôn có cả hai quan hệ. Điều đáng chú ý là <b>số chỗ</b> code của bạn bị framework gọi vào: mỗi chỗ là một điểm gắn với framework.
+      Khi các điểm gắn này chỉ là những lớp mỏng (handler gọi service), việc nâng cấp hoặc thay framework vẫn khả thi. Khi logic nghiệp vụ nằm ngay trong chúng, framework trở thành một phần không tách được của nghiệp vụ.</p>
+
+    <h3>4.3 Data flow của luồng upload tài liệu trong EAP v0.1</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  autonumber
+  actor A as Admin
+  participant S as Vue SPA
+  participant API as API Node.js
+  participant FS as Ổ đĩa server
+  participant DB as PostgreSQL
+  participant E as API embedding
+  A->>S: Chọn file PDF
+  S->>API: POST /documents (multipart, cookie session)
+  API->>DB: Đọc session và quyền của admin
+  API->>FS: Ghi file gốc (bản sao 1)
+  API->>DB: INSERT documents, status processing (bản sao 2)
+  API->>API: Trích xuất text và chia đoạn
+  loop Với mỗi đoạn
+    API->>E: Gửi text của đoạn (bản sao 3, ở bên thứ ba)
+    E-->>API: Vector
+  end
+  API->>DB: INSERT chunks gồm text và vector (bản sao 4 và 5)
+  API->>DB: UPDATE documents, status ready
+  API-->>S: 201 Created
+  S-->>A: Hiển thị trạng thái sẵn sàng
+      </pre>
+      <figcaption>Luồng upload đồng bộ của EAP v0.1. Các ghi chú “bản sao” đánh dấu mỗi nơi dữ liệu của tài liệu được nhân thêm một bản.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Bài tập của Chương 1.1 đã phân tích rủi ro của việc xử lý mọi bước trong một request: timeout, giới hạn tốc độ của API embedding, state dở dang khi lỗi giữa chừng. Ở đây ta nhìn sơ đồ theo góc độ khác: <b>dữ liệu đi đâu và bị sao chép thành mấy bản</b>.</p>
+    <p>Từ sơ đồ, có thể suy ra yêu cầu cho luồng “xóa tài liệu”: phải xóa file trên ổ đĩa (bước 4), bản ghi <code>documents</code> (bước 5), các bản ghi <code>chunks</code> (bước 9), và quyết định số phận của các trích dẫn trong lịch sử hội thoại. Bản sao ở nhà cung cấp embedding (bước 7) nằm ngoài tầm kiểm soát trực tiếp.
+      Điều duy nhất có thể làm là chọn nhà cung cấp có chính sách lưu trữ phù hợp, và điều đó phải được quyết định <em>trước</em> khi gửi dữ liệu. Nếu không có sơ đồ này, luồng xóa thường chỉ xóa bản ghi <code>documents</code>, và các đoạn văn vẫn được chatbot trích dẫn sau khi tài liệu đã “bị xóa”.</p>
+
+    <h3>4.4 Các vị trí của state trong EAP v0.1</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  subgraph BR["Trình duyệt"]
+    P["Pinia store<br/>câu hỏi đang gõ · hội thoại đang mở"]
+    LS["localStorage · cookie<br/>theme · session ID"]
+    URL["URL<br/>/chat/{conversationId}"]
+  end
+  subgraph PR["Process API — stateless"]
+    M["Bộ nhớ process<br/>connection pool · cache tạm"]
+  end
+  subgraph ST["Lưu trữ bền vững"]
+    DB[("PostgreSQL<br/>người dùng · tài liệu · hội thoại · session")]
+    FS[("Ổ đĩa<br/>file gốc")]
+  end
+  EXT["Nhà cung cấp LLM<br/>không giữ hội thoại"]
+  BR -- "HTTP, kèm cookie" --> PR
+  PR --> DB
+  PR --> FS
+  PR -- "gửi lại lịch sử hội thoại mỗi lượt" --> EXT
+  classDef volatile fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  classDef durable fill:#e3f1e6,stroke:#2f7a45,color:#1d2026
+  class P,M volatile
+  class DB,FS durable
+</pre>
+      <figcaption>Màu vàng: state tạm, mất khi tải lại trang hoặc khởi động lại process. Màu xanh: state bền vững. Process API được gọi là stateless vì không có state nghiệp vụ nào chỉ nằm trong bộ nhớ của nó.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Process API ở giữa chỉ giữ những thứ có thể mất mà không làm sai nghiệp vụ. Connection pool sẽ được tạo lại khi khởi động. Cache tạm sẽ được nạp lại từ database. Đây là điều kiện để có thể khởi động lại hay deploy process bất kỳ lúc nào, và sau này chạy nhiều instance.
+      Ổ đĩa server là điểm yếu còn lại: nó bền vững nhưng gắn với một máy. Khi EAP có hai server, file upload lên server A sẽ không có trên server B. Đó là một trong những vấn đề mà các phần sau giải quyết bằng object storage.</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — Giải phẫu EAP v0.1</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> Sau câu chuyện ngày đầu tiên, trưởng nhóm EAP yêu cầu bạn viết tài liệu “EAP v0.1 gồm những gì” để người mới tiếp theo chạy được hệ thống trong một giờ.</p>
+    </aside>
+    <p><b>Cấu trúc repository.</b> Một repository chứa cả frontend và backend:</p>
+    <pre><code>eap/
+  .nvmrc                 # phiên bản Node.js
+  package.json           # workspace gồm web và api
+  package-lock.json      # lockfile, luôn commit
+  web/                   # Vue SPA
+    src/features/chat/  src/features/documents/  src/stores/
+    .env.example         # chỉ biến VITE_*, không có secret
+  api/
+    src/
+      documents/  chat/  identity/  shared/
+      main.ts            # gọi loadConfig() rồi khởi động Express
+    migrations/          # thay đổi schema có phiên bản (Chương 2.13)
+    .env.example
+  docs/
+    adr/                 # quyết định kiến trúc (Chương 7.15)
+    getting-started.md</code></pre>
+    <p>Một repository nhưng tạo ra <b>hai artifact</b>: bundle tĩnh của frontend và ứng dụng Node.js của backend. Chúng được deploy theo cách khác nhau và chạy ở những nơi khác nhau, một trong trình duyệt, một trên server.</p>
+    <p><b>Danh mục cấu hình của backend:</b></p>
+    <table>
+      <thead><tr><th>Biến</th><th>Loại</th><th>Khác nhau giữa môi trường?</th><th>Ghi chú</th></tr></thead>
+      <tbody>
+        <tr><td><code>DATABASE_URL</code></td><td>Secret (chứa mật khẩu)</td><td>Có</td><td>Mỗi môi trường một database và một tài khoản</td></tr>
+        <tr><td><code>LLM_API_KEY</code></td><td>Secret</td><td>Có</td><td>Môi trường dev dùng key có giới hạn chi tiêu thấp</td></tr>
+        <tr><td><code>SESSION_SECRET</code></td><td>Secret</td><td>Có</td><td>Đổi giá trị này sẽ làm mọi session hiện tại mất hiệu lực</td></tr>
+        <tr><td><code>FILE_STORAGE_PATH</code></td><td>Cấu hình</td><td>Có</td><td>Ứng dụng kiểm tra thư mục tồn tại và ghi được khi khởi động</td></tr>
+        <tr><td><code>MAX_UPLOAD_MB</code></td><td>Cấu hình</td><td>Có thể</td><td>Mặc định 50; kiểm tra phạm vi hợp lệ khi khởi động</td></tr>
+        <tr><td>Danh sách vai trò người dùng</td><td>Code</td><td>Không</td><td>Không phải cấu hình, vì không khác giữa môi trường</td></tr>
+        <tr><td>Prompt hệ thống của chatbot</td><td>Code (ở v0.1)</td><td>Không</td><td>Có review và lịch sử thay đổi; khi người không phải developer cần sửa thì cân nhắc chuyển thành dữ liệu</td></tr>
+      </tbody>
+    </table>
+    <p><b>Phân tích một quyết định.</b> Dòng cuối đáng chú ý. Prompt hệ thống ảnh hưởng mạnh tới chất lượng câu trả lời, nên đội sản phẩm muốn tự sửa nó mà không cần deploy. Nếu chuyển prompt vào database thì được sự linh hoạt, nhưng mất review, mất lịch sử thay đổi gắn với code, và một thay đổi sai sẽ lên production ngay lập tức.
+      Ở v0.1, đội giữ prompt trong code. Quyết định này được xem lại ở Phần VIII khi có hệ thống đánh giá (8.18) để kiểm tra một thay đổi prompt trước khi áp dụng.</p>
+    <p><b>Kết quả.</b> Tài liệu <code>getting-started.md</code> gồm năm bước: cài phiên bản Node.js theo <code>.nvmrc</code>; <code>npm ci</code>; chép <code>.env.example</code> thành <code>.env</code> và xin secret của môi trường dev từ trình quản lý mật khẩu của đội (không qua chat); chạy migration; <code>npm run dev</code>. Ứng dụng tự báo lỗi rõ ràng nếu bước nào bị thiếu.</p>
+
+    <h3>Ví dụ 2 — E-commerce: giỏ hàng nên nằm ở đâu?</h3>
+    <p><b>Bối cảnh.</b> Một trang thương mại điện tử cho phép khách chưa đăng nhập thêm hàng vào giỏ. Đội tranh luận về nơi lưu giỏ hàng.</p>
+    <table>
+      <thead><tr><th>Phương án</th><th>Ưu điểm</th><th>Nhược điểm</th></tr></thead>
+      <tbody>
+        <tr><td>Chỉ ở client (localStorage)</td><td>Không tốn tài nguyên server; nhanh; hoạt động khi chưa đăng nhập</td><td>Không theo người dùng sang thiết bị khác; doanh nghiệp không thấy giỏ hàng bị bỏ dở; giá trong giỏ có thể đã cũ hoặc bị sửa</td></tr>
+        <tr><td>Bộ nhớ process server (session mặc định)</td><td>Đơn giản</td><td>Mất khi deploy; không dùng được khi có nhiều instance</td></tr>
+        <tr><td>Lưu trữ bền vững phía server (database hoặc cache bền vững)</td><td>Theo người dùng qua mọi thiết bị; phân tích được giỏ hàng bỏ dở</td><td>Thêm tải ghi cho server; phải dọn giỏ hàng của khách vãng lai</td></tr>
+        <tr><td>Lai: client khi chưa đăng nhập, server khi đã đăng nhập, gộp khi đăng nhập</td><td>Cân bằng</td><td>Logic gộp giỏ hàng phức tạp và dễ có lỗi biên</td></tr>
+      </tbody>
+    </table>
+    <p><b>Điểm không phụ thuộc phương án:</b> dù giỏ hàng nằm ở đâu, <b>giá và tồn kho luôn được tính lại ở server khi thanh toán</b>. Giỏ hàng là ý định của khách hàng, không phải nguồn sự thật về giá. Đây là quy tắc nghiệp vụ, phải nằm ở backend (mục 3.1).
+      Lựa chọn nơi lưu chủ yếu là đánh đổi giữa trải nghiệm đa thiết bị, nhu cầu phân tích và chi phí, nên không có đáp án chung.</p>
+
+    <h3>Ví dụ 3 — Floor Map kiosk: dữ liệu bị đối xử như code</h3>
+    <p><b>Bối cảnh.</b> Phiên bản đầu của ứng dụng kiosk bản đồ cho trung tâm thương mại lưu danh sách cửa hàng (tên bốn ngôn ngữ, vị trí, giờ mở cửa) trong một file TypeScript, dưới dạng một mảng hằng số được import vào code.</p>
+    <p><b>Vấn đề.</b> Mỗi khi một cửa hàng đổi giờ mở cửa hoặc chuyển vị trí, ban quản lý phải gửi yêu cầu cho developer. Developer sửa file, build lại và deploy lên 40 kiosk. Thời gian từ yêu cầu tới khi kiosk hiển thị đúng là vài ngày. Một lần sửa nhầm dấu phẩy làm build lỗi ngay trước dịp lễ.</p>
+    <p><b>Phân tích.</b> Thứ thay đổi theo nhịp của <em>nghiệp vụ</em> và do <em>người không phải developer</em> thay đổi thì không nên đóng gói như code. Áp dụng câu hỏi phân loại cho từng thành phần:</p>
+    <table>
+      <thead><tr><th>Thành phần</th><th>Ai thay đổi</th><th>Bao lâu một lần</th><th>Phân loại đúng</th></tr></thead>
+      <tbody>
+        <tr><td>Logic chỉ đường, giao diện</td><td>Developer</td><td>Theo phiên bản phần mềm</td><td>Code</td></tr>
+        <tr><td>Bản đồ hình học các tầng (lối đi, thang máy)</td><td>Đơn vị số hóa bản đồ</td><td>Khi cải tạo mặt bằng, vài lần một năm</td><td>Dữ liệu có phiên bản, phát hành như một gói dữ liệu riêng</td></tr>
+        <tr><td>Thông tin cửa hàng, sự kiện</td><td>Ban quản lý</td><td>Hằng tuần</td><td>Dữ liệu nghiệp vụ, quản lý qua trang quản trị và đồng bộ xuống kiosk</td></tr>
+        <tr><td>Vị trí của chính kiosk (tầng, tọa độ “Bạn đang ở đây”)</td><td>Người lắp đặt</td><td>Khi lắp hoặc di chuyển kiosk</td><td>Cấu hình theo từng kiosk</td></tr>
+        <tr><td>Chuỗi giao diện bốn ngôn ngữ</td><td>Developer và người dịch</td><td>Theo phiên bản</td><td>Code (file i18n)</td></tr>
+      </tbody>
+    </table>
+    <p><b>Kết quả.</b> Một artifact duy nhất cho 40 kiosk. Mỗi kiosk có cấu hình riêng cho vị trí. Dữ liệu cửa hàng được đồng bộ từ server và lưu cục bộ để chạy được khi mất mạng, khớp với lời giải bài tập ở <a href="c02.html">Chương 1.2</a>. Đổi giờ mở cửa không còn cần developer.
+      <b>Đánh đổi:</b> phải xây trang quản trị và cơ chế đồng bộ, và dữ liệu giờ đây có thể sai mà không qua review. Cần thêm kiểm tra hợp lệ ở trang quản trị.</p>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Phần này đánh giá cách tiếp cận mà chương khuyến nghị, phần lớn dựa trên The Twelve-Factor App: <b>tách cấu hình khỏi code, process stateless, build một lần cho mọi môi trường</b>.</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Thứ được kiểm thử trên staging chính là thứ chạy trên production. Khác biệt giữa môi trường thu gọn về một danh sách cấu hình.</li>
+          <li>Process có thể khởi động lại, deploy hoặc thêm instance bất cứ lúc nào mà không mất state nghiệp vụ.</li>
+          <li>Secret không nằm trong repository hay artifact, nên phạm vi rò rỉ nhỏ hơn và việc thay secret không cần build lại.</li>
+          <li>Người mới, CI và môi trường mới đều dựng được ứng dụng theo cùng một quy trình có mô tả.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Đẩy state ra ngoài làm mỗi request có thêm lời gọi tới database hoặc cache, tức thêm độ trễ và thêm một phụ thuộc runtime.</li>
+          <li>Biến môi trường không có kiểu, không có cấu trúc phân cấp. Cấu hình phức tạp (danh sách, đối tượng lồng nhau) khó biểu diễn.</li>
+          <li>Frontend dựng bằng bundler không tự nhiên tuân theo “build một lần”, cần thêm cơ chế cấu hình lúc chạy.</li>
+          <li>Đòi hỏi kỷ luật và một chút hạ tầng (trình quản lý secret, pipeline build) mà dự án rất nhỏ có thể thấy là thừa.</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>The Twelve-Factor App được viết cho ứng dụng web chạy trên nền tảng cloud. Với ứng dụng desktop, kiosk hay thiết bị nhúng, một số yếu tố cần điều chỉnh, ví dụ cấu hình theo từng thiết bị và state cục bộ khi mất mạng.</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Thấp nếu làm từ đầu: vài giờ cho <code>loadConfig</code>, <code>.env.example</code>, lockfile. Cao nếu phải gỡ state và secret ra khỏi một ứng dụng đã chạy lâu.</td></tr>
+        <tr><td>Độ phức tạp</td><td>Thêm vài khái niệm và vài file. Không thêm thành phần runtime nào, ngoài nơi lưu state vốn đã cần.</td></tr>
+        <tr><td>Khả năng mở rộng quy mô</td><td>Process stateless là điều kiện cần để scale ngang (Chương 4.6).</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Tốt hơn rõ rệt: ứng dụng tự mô tả những gì nó cần và báo lỗi sớm khi thiếu.</td></tr>
+        <tr><td>Không nên áp dụng máy móc khi</td><td>State cục bộ là yêu cầu nghiệp vụ (kiosk chạy offline, ứng dụng di động); hoặc khi cache trong bộ nhớ process mang lại lợi ích hiệu năng lớn và có thể mất mà không sai.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 Cấu hình nằm ở đâu?</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Biến môi trường</th><th>File cấu hình trong repository</th><th>Dịch vụ cấu hình tập trung</th></tr></thead>
+      <tbody>
+        <tr><td>Tách khỏi code</td><td>Hoàn toàn</td><td>Không (cùng repository, có thể có file riêng theo môi trường)</td><td>Hoàn toàn</td></tr>
+        <tr><td>Phù hợp với secret</td><td>Chấp nhận được nếu có kỷ luật</td><td>Không</td><td>Tốt, có phân quyền và log truy cập</td></tr>
+        <tr><td>Có review và lịch sử thay đổi</td><td>Không, trừ khi được quản lý bởi công cụ hạ tầng</td><td>Có, qua Git</td><td>Tùy dịch vụ</td></tr>
+        <tr><td>Cấu trúc phức tạp</td><td>Kém (chỉ là chuỗi)</td><td>Tốt (JSON, YAML)</td><td>Tốt</td></tr>
+        <tr><td>Thay đổi không cần khởi động lại</td><td>Không</td><td>Không</td><td>Có thể</td></tr>
+        <tr><td>Chi phí vận hành</td><td>Gần như không</td><td>Không</td><td>Thêm một hệ thống phải vận hành, và là một phụ thuộc runtime mới</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="context">
+      <p>Nhiều ứng dụng dùng kết hợp: giá trị mặc định không nhạy cảm trong file của repository (có review), giá trị theo môi trường và secret trong biến môi trường, được nạp từ một trình quản lý secret khi deploy.
+        Dịch vụ cấu hình tập trung chỉ đáng đầu tư khi có nhiều service, hoặc khi cần thay đổi cấu hình lúc đang chạy, ví dụ bật tắt feature flag. EAP v0.1 chưa cần nó.</p>
+    </aside>
+
+    <h3>7.2 Giữ state trong process hay đẩy ra ngoài?</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>State trong bộ nhớ process</th><th>State ở nơi lưu trữ bên ngoài</th></tr></thead>
+      <tbody>
+        <tr><td>Độ trễ truy cập</td><td>Rất thấp (truy cập bộ nhớ)</td><td>Cao hơn (lời gọi mạng)</td></tr>
+        <tr><td>Khi process khởi động lại</td><td>Mất</td><td>Còn</td></tr>
+        <tr><td>Khi có nhiều instance</td><td>Mỗi instance thấy một bản khác nhau</td><td>Mọi instance thấy cùng một bản</td></tr>
+        <tr><td>Độ phức tạp</td><td>Thấp lúc đầu, cao khi phải scale</td><td>Thêm một phụ thuộc runtime</td></tr>
+        <tr><td>Phù hợp cho</td><td>Cache có thể tái tạo, connection pool, dữ liệu tham chiếu ít đổi</td><td>Mọi state nghiệp vụ: session, giỏ hàng, hội thoại, tiến trình xử lý</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="principle">
+      <p><b>Câu hỏi quyết định: nếu process chết ngay bây giờ, thông tin này mất thì có sai nghiệp vụ không?</b> Nếu có, nó không được chỉ nằm trong bộ nhớ process. Nếu không (chỉ chậm hơn một chút trong lúc nạp lại cache), giữ trong bộ nhớ là hợp lý.</p>
+    </aside>
+
+    <h3>7.3 Tổ chức theo tầng hay theo tính năng?</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Theo tầng</th><th>Theo tính năng</th></tr></thead>
+      <tbody>
+        <tr><td>Dễ hiểu với người mới</td><td>Cao, cấu trúc quen thuộc</td><td>Cao nếu tên tính năng rõ ràng</td></tr>
+        <tr><td>Số thư mục phải sửa cho một thay đổi</td><td>Nhiều</td><td>Thường một</td></tr>
+        <tr><td>Ranh giới giữa các tính năng</td><td>Vô hình</td><td>Rõ ràng, có thể kiểm soát</td></tr>
+        <tr><td>Chuẩn bị cho tách module hoặc service</td><td>Kém</td><td>Tốt</td></tr>
+        <tr><td>Rủi ro điển hình</td><td>Service “tổng” phình to, gọi chéo tự do</td><td>Thư mục <code>shared/</code> phình to; trùng lặp giữa các tính năng</td></tr>
+        <tr><td>Phù hợp khi</td><td>Ứng dụng nhỏ, ít tính năng, CRUD đơn giản</td><td>Ứng dụng có nhiều miền nghiệp vụ và sẽ lớn dần</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: Commit secret, hoặc xử lý rò rỉ bằng cách xóa dòng code</h3>
+    <p><b>Biểu hiện:</b> mật khẩu hoặc API key nằm trong code hay file cấu hình được commit. Khi phát hiện, developer xóa nó trong một commit mới. <b>Vì sao sai:</b> lịch sử Git và mọi bản clone vẫn giữ secret.
+      <b>Hậu quả:</b> secret có thể bị lộ nhiều tháng sau, khi repository được chia sẻ hoặc bị truy cập trái phép. <b>Cách tránh:</b> <code>.env</code> trong <code>.gitignore</code>; quét secret tự động trong CI; khi đã lộ thì thu hồi và tạo secret mới ngay.</p>
+
+    <h3>Sai lầm 2: Coi biến <code>VITE_*</code> là bí mật</h3>
+    <p><b>Biểu hiện:</b> đặt API key vào biến frontend để gọi thẳng dịch vụ ngoài. <b>Vì sao sai:</b> mọi thứ trong bundle đều được gửi tới trình duyệt. <b>Hậu quả:</b> key bị lạm dụng, và kiểm soát ở backend bị bỏ qua. <b>Cách tránh:</b> mọi lời gọi cần secret đi qua backend. Định kỳ kiểm tra bundle sau build để chắc chắn không có giá trị nhạy cảm.</p>
+
+    <h3>Sai lầm 3: Giữ state nghiệp vụ trong bộ nhớ process</h3>
+    <p><b>Biểu hiện:</b> session bằng MemoryStore mặc định; hàng đợi việc cần làm là một mảng trong bộ nhớ; tiến trình xử lý tài liệu chỉ được ghi trong biến toàn cục. <b>Vì sao sai:</b> process sẽ chết vì deploy, crash hay khởi động lại.
+      <b>Hậu quả:</b> người dùng bị đăng xuất sau mỗi deploy; việc trong hàng đợi biến mất; không thể chạy hai instance. <b>Cách tránh:</b> áp dụng câu hỏi ở mục 7.2 cho từng biến có phạm vi toàn cục.</p>
+
+    <h3>Sai lầm 4: Build riêng cho từng môi trường mà không ý thức được hệ quả</h3>
+    <p><b>Biểu hiện:</b> pipeline chạy <code>npm install</code> và build lại khi deploy lên production, dù staging đã được kiểm thử với một bản build khác. <b>Vì sao sai:</b> hai bản build có thể khác nhau về dependency, biến build hay môi trường build.
+      <b>Hậu quả:</b> lỗi chỉ xuất hiện trên production, không tái hiện được trên staging. <b>Cách tránh:</b> build một lần, lưu artifact, đưa cùng artifact qua các môi trường. Với frontend, dùng cấu hình lúc chạy hoặc đường dẫn tương đối. Trong CI, dùng <code>npm ci</code>.</p>
+
+    <h3>Sai lầm 5: Quy tắc nghiệp vụ chỉ nằm ở frontend</h3>
+    <p><b>Biểu hiện:</b> nút “Xóa tài liệu” bị ẩn với người không phải admin, nhưng API xóa không kiểm tra quyền. <b>Vì sao sai:</b> người dùng có thể gọi API trực tiếp. <b>Hậu quả:</b> lỗ hổng phân quyền, một trong những loại lỗ hổng phổ biến nhất của ứng dụng web.
+      <b>Cách tránh:</b> mọi quy tắc nghiệp vụ và phân quyền đều được kiểm tra ở backend. Frontend chỉ lặp lại chúng để cải thiện trải nghiệm.</p>
+
+    <h3>Sai lầm 6: Logic nghiệp vụ viết thẳng trong handler của framework</h3>
+    <p><b>Biểu hiện:</b> một route handler dài 200 dòng, đọc <code>req.body</code>, kiểm tra quyền, gọi SQL, gọi LLM, ghi log và trả response. <b>Vì sao sai:</b> logic bị trói vào HTTP và Express, và bốn phần ở mục 3.1 trộn lẫn.
+      <b>Hậu quả:</b> không gọi lại được logic đó từ một job chạy nền; test phải dựng cả server; mỗi thay đổi có nguy cơ làm hỏng phần khác. <b>Cách tránh:</b> handler chỉ chuyển đổi request thành lời gọi service và kết quả thành response.</p>
+
+    <h3>Sai lầm 7: Không kiểm tra cấu hình khi khởi động</h3>
+    <p><b>Biểu hiện:</b> ứng dụng khởi động thành công dù thiếu biến môi trường, rồi crash ở request đầu tiên cần đến nó, có khi là nhiều giờ sau deploy. <b>Vì sao sai:</b> lỗi được phát hiện xa nơi gây ra nó, cả về thời gian lẫn vị trí trong code.
+      <b>Hậu quả:</b> deploy “thành công” nhưng tính năng hỏng; thời gian điều tra dài. <b>Cách tránh:</b> kiểm tra toàn bộ cấu hình trong <code>loadConfig()</code> và dừng ngay với thông báo rõ ràng (fail fast).</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Theo The Twelve-Factor App, cấu hình là gì? Dùng định nghĩa đó để phân loại hai giá trị sau là code hay cấu hình: (a) số câu hỏi tối đa mỗi ngày của gói Free; (b) địa chỉ dịch vụ email.</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt layer và tier. EAP v0.1 có mấy tier? Nếu gộp route, service và repository vào một file, số layer và số tier thay đổi thế nào?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Library và framework khác nhau thế nào theo Inversion of Control? Vì sao chọn framework là quyết định khó đảo ngược hơn chọn library?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao một artifact nên được build một lần và dùng cho mọi môi trường? Frontend dùng biến <code>VITE_*</code> tạo ra ngoại lệ gì, và xử lý ra sao?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> “Process API của EAP là stateless.” Câu này có nghĩa là EAP không có state không? Giải thích, và nêu câu hỏi dùng để quyết định một thông tin có được giữ trong bộ nhớ process không.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Sau khi deploy phiên bản mới, mọi người dùng EAP đều bị đăng xuất, và một số tài liệu đang xử lý dở bị kẹt ở trạng thái <code>processing</code> mãi mãi. Phân tích nguyên nhân có thể có theo kiến thức của chương.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Một tenant yêu cầu xóa vĩnh viễn một tài liệu chứa thông tin nhạy cảm. Dựa vào data flow của luồng upload, liệt kê những gì cần làm và những gì bạn không thể đảm bảo.</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Một đồng nghiệp đề xuất: “Để đội sản phẩm tự chỉnh, hãy chuyển toàn bộ prompt, giới hạn gói và danh sách model LLM vào một bảng cấu hình trong database, sửa qua trang quản trị.” Đánh giá đề xuất này.</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p>Cấu hình là mọi thứ có khả năng khác nhau giữa các lần triển khai (các môi trường, các khách hàng).</p>
+        <p>(a) Số câu hỏi tối đa của gói Free <b>không</b> khác nhau giữa môi trường dev, staging và production. Nó là một quy tắc nghiệp vụ, nên thuộc về code hoặc dữ liệu nghiệp vụ (nếu doanh nghiệp muốn thay đổi mà không deploy), không phải cấu hình môi trường. Một ngoại lệ hợp lý: môi trường dev có thể muốn giới hạn khác để tiện thử nghiệm. Khi đó nó trở thành cấu hình, kèm giá trị mặc định trong code.</p>
+        <p>(b) Địa chỉ dịch vụ email khác nhau giữa các môi trường. Dev có thể dùng một dịch vụ giả lập để không gửi email thật. Vì vậy nó là cấu hình. Thông tin đăng nhập dịch vụ email là secret.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <p>Layer là phân chia logic theo trách nhiệm trong code. Tier là phân chia vật lý khi triển khai: các phần chạy ở process hoặc máy khác nhau, giao tiếp qua mạng.</p>
+        <p>EAP v0.1 có ba tier: trình duyệt chạy Vue SPA, process API Node.js, và PostgreSQL. Gộp route, service và repository vào một file làm mất ranh giới layer trong code (về mặt tổ chức, ba trách nhiệm vẫn tồn tại nhưng không còn tách biệt). Số tier không đổi, vì cách triển khai không đổi.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <p>Với library, code của bạn gọi library vào lúc bạn quyết định. Với framework, framework gọi code của bạn vào lúc framework quyết định. Quyền điều khiển luồng chương trình bị đảo ngược.</p>
+        <p>Framework định nghĩa bộ khung: hình dạng của handler, vòng đời của component, cách tổ chức code. Vì vậy code của bạn được viết theo hình dạng của framework ở rất nhiều chỗ. Thay framework nghĩa là viết lại tất cả những chỗ đó. Thay một library thường chỉ ảnh hưởng những chỗ gọi nó, và có thể thu gọn hơn nữa nếu library được bọc sau một module của bạn.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p>Để thứ chạy trên production chính là thứ đã được kiểm thử trên staging. Build lại có thể tạo ra kết quả khác do dependency, biến build hay môi trường build khác nhau. Khi artifact giống nhau, mọi khác biệt giữa môi trường nằm gọn trong cấu hình, so sánh được.</p>
+        <p>Vite thay biến <code>VITE_*</code> bằng giá trị thật lúc build, nên cấu hình frontend bị gắn vào artifact. Cách xử lý: (1) dùng đường dẫn tương đối để không cần cấu hình theo môi trường; (2) tải file cấu hình lúc chạy, được tạo khi deploy; (3) chấp nhận build riêng cho mỗi môi trường và hiểu rõ rủi ro. Ngoài ra, nhớ rằng mọi biến <code>VITE_*</code> đều công khai.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p>Không. EAP có rất nhiều state: người dùng, tài liệu, hội thoại, session. “Stateless” nghĩa là process API không giữ state nghiệp vụ trong bộ nhớ của nó giữa các request. State được đẩy ra PostgreSQL và ổ đĩa. Hệ thống có state, còn process thì không.</p>
+        <p>Câu hỏi quyết định: “Nếu process chết ngay bây giờ, thông tin này mất thì có sai nghiệp vụ không?” Nếu có, nó phải nằm ở nơi lưu trữ bền vững bên ngoài process.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <p><b>Bị đăng xuất:</b> session được lưu trong bộ nhớ process (ví dụ MemoryStore mặc định), nên mất khi process mới thay process cũ. Một nguyên nhân khác: <code>SESSION_SECRET</code> khác nhau giữa hai lần deploy, có thể do sinh ngẫu nhiên lúc khởi động khi thiếu biến môi trường, làm mọi cookie session cũ mất hiệu lực.</p>
+        <p><b>Tài liệu kẹt ở <code>processing</code>:</b> xử lý tài liệu chạy bên trong process và tiến trình chỉ được biết trong bộ nhớ. Khi process bị dừng giữa chừng, không ai tiếp tục công việc, và không có gì đổi trạng thái thành <code>failed</code>. Đây là state dở dang (Chương 1.1, bài tập).
+          Hướng xử lý: lưu tiến trình trong database; khi khởi động, tìm các tài liệu kẹt quá lâu để xử lý lại hoặc đánh dấu lỗi; về lâu dài, chuyển xử lý sang cơ chế bất đồng bộ có hàng đợi bền vững.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p><b>Cần làm:</b> xóa file gốc trên ổ đĩa; xóa bản ghi <code>documents</code>; xóa mọi bản ghi <code>chunks</code> (text và vector); xử lý các trích dẫn của tài liệu trong lịch sử hội thoại (xóa hoặc che, theo chính sách đã thống nhất); xóa trong các bản sao lưu database theo chính sách lưu giữ, hoặc ghi rõ thời điểm chúng hết hạn; ghi log việc xóa để chứng minh đã thực hiện.</p>
+        <p><b>Không thể tự đảm bảo:</b> dữ liệu đã gửi tới nhà cung cấp embedding và LLM. Việc chúng có bị lưu lại không phụ thuộc vào chính sách và hợp đồng với nhà cung cấp. Đây là lý do điều khoản lưu trữ dữ liệu của nhà cung cấp phải được xem xét <em>trước</em> khi gửi dữ liệu. Bản sao lưu cũ cũng cần chính sách rõ ràng.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p><b>Điểm hợp lý:</b> một số giá trị thay đổi theo nhịp nghiệp vụ và do người không phải developer quyết định, như giới hạn gói. Đưa chúng thành dữ liệu quản lý qua trang quản trị là phân loại đúng, giống ví dụ Floor Map.</p>
+        <p><b>Điểm cần cân nhắc:</b> ba thứ này có rủi ro khác nhau. Giới hạn gói là dữ liệu nghiệp vụ, chuyển được, kèm kiểm tra hợp lệ. Danh sách model ảnh hưởng chi phí và chất lượng. Đổi sai có thể làm hóa đơn tăng hoặc phá vỡ tính năng, nên cần kiểm tra và có thể cần phân quyền chặt.
+          Prompt ảnh hưởng trực tiếp tới chất lượng câu trả lời. Chuyển vào database sẽ mất review, mất lịch sử gắn với code, và một thay đổi sai lên production ngay lập tức không qua kiểm thử.</p>
+        <p><b>Đề xuất:</b> chuyển giới hạn gói thành dữ liệu ngay. Với model và prompt: nếu chuyển, phải có phiên bản, lịch sử thay đổi, quyền phê duyệt, cách quay về phiên bản trước, và lý tưởng là chạy bộ đánh giá trước khi áp dụng (Chương 8.18). Cũng không gọi chúng là “cấu hình” theo nghĩa của chương này, vì chúng không khác nhau theo môi trường mà là dữ liệu nghiệp vụ có phiên bản.</p>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>Module gửi email của EAP v0.1 được viết vội trong những tuần đầu, và hiện nằm trong một file <code>src/utils/notify.ts</code> dài khoảng 1.200 dòng. Bạn được giao đánh giá và đề xuất cấu trúc lại. Những gì bạn tìm thấy trong file:</p>
+      <ul>
+        <li>Địa chỉ máy chủ SMTP, tên đăng nhập và mật khẩu được viết thẳng trong code. File này đã được commit từ tháng đầu.</li>
+        <li>Mẫu email cho ba ngôn ngữ (Việt, Anh, Nhật) là các template string dài trong code. Đội sản phẩm thường xuyên yêu cầu sửa câu chữ.</li>
+        <li>Một mảng <code>pendingEmails</code> ở phạm vi module làm hàng đợi. Một <code>setInterval</code> mỗi 10 giây lấy email ra gửi, thử lại tối đa 3 lần, số lần thử lưu trong chính mảng đó.</li>
+        <li>Một số chỗ (ví dụ sau khi upload tài liệu xong) gọi trực tiếp <code>await sendEmailNow()</code> bên trong request handler.</li>
+        <li>Một <code>setInterval</code> khác kiểm tra mỗi phút, nếu là 8 giờ sáng thì gửi email tổng hợp hằng ngày cho admin của mọi tenant.</li>
+        <li>Hàm kiểm tra người dùng có muốn nhận email không đọc thẳng bảng <code>user_settings</code> bằng SQL viết trong file.</li>
+      </ul>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Phân tích file này bằng các khái niệm của chương và đề xuất cấu trúc mới.</li>
+        <li>Mọi đề xuất phải có lý do, và nêu rõ điều bạn đánh đổi.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>v0.1 chỉ có PostgreSQL, chưa có message broker hay Redis. Không được thêm hạ tầng mới trong lần sửa này.</li>
+        <li>Thời gian có hạn: khoảng 3 ngày công.</li>
+        <li>Không được làm gián đoạn các email đang hoạt động.</li>
+        <li>Đội dự định chạy hai instance API trong quý tới.</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li>Phân loại từng thành phần trong danh sách trên thành: code, cấu hình, secret, state, dữ liệu nghiệp vụ. Mỗi thành phần ghi một câu lý do.</li>
+        <li>Liệt kê các rủi ro hiện tại, kể cả rủi ro sẽ xuất hiện khi chạy hai instance.</li>
+        <li>Đề xuất cấu trúc thư mục mới cho module thông báo, theo tính năng và tách bốn phần logic.</li>
+        <li>Đề xuất nơi lưu cho hàng đợi email và trạng thái “đã gửi email tổng hợp hôm nay chưa”, trong ràng buộc chỉ có PostgreSQL.</li>
+        <li>Sắp xếp thứ tự công việc trong 3 ngày, và giải thích vì sao việc đầu tiên phải làm là việc đó.</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2):</b> phân loại đúng phần lớn thành phần; nhận ra mật khẩu SMTP là secret và hàng đợi trong bộ nhớ là state sẽ mất.</li>
+        <li><b>Tốt (L3):</b> nhận ra rủi ro gửi trùng email tổng hợp khi có hai instance; đề xuất hàng đợi bền vững trong PostgreSQL; cấu trúc thư mục tách được logic nghiệp vụ khỏi chi tiết SMTP.</li>
+        <li><b>Xuất sắc (L4):</b> ưu tiên đúng (thu hồi và thay mật khẩu SMTP trước mọi thứ, vì nó đã nằm trong lịch sử Git); phân biệt mẫu email là code hay dữ liệu dựa trên ai sửa và quy trình review; nêu được điều kiện khiến thiết kế cần thay đổi khi có message broker.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>Với mỗi thành phần, hỏi ba câu: ai thay đổi nó, bao lâu một lần, và nó có khác nhau giữa môi trường không. Với mỗi biến ở phạm vi module, hỏi thêm: nếu process chết ngay bây giờ, mất nó có sai nghiệp vụ không?</li>
+        <li>Mật khẩu đã commit từ tháng đầu. Chuyển nó sang biến môi trường có đủ không?</li>
+        <li>Hai instance, mỗi instance có một <code>setInterval</code> lúc 8 giờ sáng. Điều gì xảy ra?</li>
+        <li>PostgreSQL có thể đóng vai một hàng đợi đơn giản. Hãy nghĩ tới một bảng có cột trạng thái, số lần thử và thời điểm thử lại.</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>1. Phân loại.</b></p>
+      <table>
+        <thead><tr><th>Thành phần</th><th>Phân loại</th><th>Lý do</th></tr></thead>
+        <tbody>
+          <tr><td>Địa chỉ SMTP, cổng</td><td>Cấu hình</td><td>Khác nhau giữa môi trường (dev nên dùng SMTP giả lập)</td></tr>
+          <tr><td>Tên đăng nhập, mật khẩu SMTP</td><td>Secret</td><td>Cấp quyền gửi email nhân danh công ty</td></tr>
+          <tr><td>Mẫu email</td><td>Code ở hiện tại; có thể chuyển thành dữ liệu</td><td>Phụ thuộc ai sửa: nếu developer sửa theo yêu cầu thì là code (file template riêng, có review); nếu đội sản phẩm tự sửa thường xuyên thì nên là dữ liệu có phiên bản</td></tr>
+          <tr><td><code>pendingEmails</code> và số lần thử</td><td>State nghiệp vụ</td><td>Mất nó nghĩa là email không bao giờ được gửi, tức sai nghiệp vụ</td></tr>
+          <tr><td>“Đã gửi tổng hợp hôm nay chưa”</td><td>State nghiệp vụ</td><td>Hiện đang ngầm định trong thời gian; khi có hai instance phải được ghi nhận rõ ràng</td></tr>
+          <tr><td>Giờ gửi tổng hợp (8 giờ)</td><td>Code hoặc dữ liệu theo tenant</td><td>Không khác theo môi trường; nếu tenant muốn chọn giờ thì là dữ liệu theo tenant (lưu ý múi giờ của tenant)</td></tr>
+          <tr><td>Tùy chọn nhận email của người dùng</td><td>Dữ liệu nghiệp vụ</td><td>Đã đúng chỗ (database), nhưng truy cập nên đi qua module sở hữu bảng <code>user_settings</code> thay vì SQL viết trong file này</td></tr>
+        </tbody>
+      </table>
+      <p><b>2. Rủi ro.</b> (a) Mật khẩu SMTP đã nằm trong lịch sử Git: ai có quyền đọc repository đều gửi được email nhân danh công ty. (b) Deploy hoặc crash làm mất mọi email trong hàng đợi, không có dấu vết. (c) <code>sendEmailNow()</code> trong request làm request upload chậm hoặc lỗi khi SMTP chậm, tức một phụ thuộc không cần thiết trong luồng chính (Chương 1.1).
+        (d) <b>Khi có hai instance:</b> email tổng hợp bị gửi hai lần mỗi ngày, vì mỗi instance có <code>setInterval</code> riêng. Nếu một instance khởi động lại đúng lúc 8 giờ, có thể bị gửi thiếu. (e) Mỗi lần sửa câu chữ email phải deploy. (f) Module notify biết cấu trúc bảng <code>user_settings</code>, nên đổi bảng này sẽ làm hỏng email mà không ai ngờ.</p>
+      <p><b>3. Cấu trúc thư mục.</b></p>
+      <pre><code>api/src/notifications/
+  notifications.service.ts   # nghiệp vụ: gửi cho ai, khi nào, bỏ qua ai đã tắt thông báo
+  outbox.repository.ts       # truy cập bảng email_outbox
+  outbox.worker.ts           # lấy email chờ gửi, gửi, cập nhật trạng thái, thử lại
+  daily-digest.job.ts        # tạo email tổng hợp, đảm bảo mỗi ngày một lần
+  smtp-sender.ts             # chi tiết SMTP, sau interface EmailSender
+  templates/                 # mỗi mẫu email một file, theo ngôn ngữ
+    document-ready.vi.html  document-ready.en.html  document-ready.ja.html</code></pre>
+      <p>Các module khác (như documents) chỉ gọi <code>notifications.service</code>, ví dụ <code>notifyDocumentReady(doc)</code>. Hàm này chỉ <em>ghi một bản ghi</em> vào hàng đợi, không gửi trực tiếp. Tùy chọn nhận email được đọc qua module identity (sở hữu <code>user_settings</code>).
+        <code>EmailSender</code> là interface, nên có thể thay SMTP bằng dịch vụ email qua API, hoặc bằng một bản giả lập trong test.</p>
+      <p><b>4. Nơi lưu state.</b> Bảng <code>email_outbox</code> trong PostgreSQL với các cột: id, tenant_id, người nhận, mẫu, dữ liệu cho mẫu, trạng thái (pending, sent, failed), số lần thử, thời điểm thử tiếp, lỗi cuối. Worker lấy các bản ghi đến hạn. Khi có hai instance, cần cơ chế để hai worker không lấy cùng một bản ghi.
+        PostgreSQL hỗ trợ điều này với <code>SELECT ... FOR UPDATE SKIP LOCKED</code>, sẽ được phân tích ở Phần II và Phần V. Với email tổng hợp: một bảng ghi “ngày đã gửi” với ràng buộc duy nhất trên (tenant, ngày). Instance nào chèn được bản ghi trước thì gửi, instance kia nhận lỗi trùng khóa và bỏ qua.
+        <b>Đánh đổi:</b> PostgreSQL phải chịu thêm tải ghi và truy vấn định kỳ. Ở quy mô của v0.1, tải này nhỏ. Khi lượng email lớn hoặc khi đã có message broker, nên xem lại thiết kế.</p>
+      <p><b>5. Thứ tự công việc.</b> <b>Giờ đầu tiên:</b> thu hồi và tạo mật khẩu SMTP mới, đưa vào biến môi trường, thêm vào <code>loadConfig()</code>. Lý do: đây là rủi ro bảo mật đang diễn ra. Mật khẩu cũ đã lộ trong lịch sử Git, nên chỉ xóa khỏi code là không đủ, và việc này không phụ thuộc vào mọi thay đổi khác.
+        <b>Ngày 1:</b> bảng <code>email_outbox</code> và worker. Chuyển các chỗ gọi <code>sendEmailNow()</code> sang ghi vào outbox. Giữ nguyên nội dung email. <b>Ngày 2:</b> email tổng hợp với ràng buộc duy nhất; tách <code>smtp-sender</code> sau interface; tách mẫu email ra file. Thêm test cho nghiệp vụ, dùng bản giả lập của <code>EmailSender</code>.
+        <b>Ngày 3:</b> đọc tùy chọn người dùng qua module identity; triển khai thử trên staging với hai instance để kiểm tra không gửi trùng; xóa code cũ. Việc chuyển mẫu email thành dữ liệu sửa được qua trang quản trị được ghi lại như một việc sau, vì nó cần thêm review và phân quyền.</p>
+      <p><b>Điều kiện cần xem lại thiết kế:</b> khi EAP có message broker (Phần V), outbox vẫn có giá trị như một bước trung gian đảm bảo không mất thông điệp. Khi đó worker có thể đẩy thông điệp sang broker thay vì gửi trực tiếp.</p>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li>Một ứng dụng có bốn loại trách nhiệm: <b>Presentation, Business Logic, Data Access, Data Store</b>. Chúng thay đổi vì những lý do khác nhau, nên tách chúng giúp hạn chế tác động của mỗi thay đổi. Layer là phân chia logic, tier là phân chia vật lý. Quy tắc nghiệp vụ và phân quyền luôn được kiểm tra ở backend.</li>
+      <li>Chia module theo những <b>quyết định có khả năng thay đổi</b> (Parnas). Library được code của bạn gọi. Framework gọi code của bạn (Inversion of Control), nên chọn framework là quyết định khó đảo ngược.</li>
+      <li><b>Cấu hình</b> là thứ khác nhau giữa các lần triển khai. <b>Secret</b> là cấu hình cấp quyền truy cập: không commit, không gửi qua chat, và khi lộ thì phải thu hồi và tạo mới. <b>Dependency</b> bắc cầu là rủi ro bạn không trực tiếp chọn. Lockfile và <code>npm ci</code> giúp mọi lần build giống nhau.</li>
+      <li><b>Build một lần → artifact bất biến → release (artifact + cấu hình) → run</b> trên runtime. Mọi biến <code>VITE_*</code> nằm trong bundle công khai.</li>
+      <li><b>Stateless không có nghĩa là không có state.</b> State nghiệp vụ được đẩy ra nơi lưu trữ bền vững. LLM không nhớ gì, nên lịch sử hội thoại là state của ứng dụng.</li>
+      <li>Vẽ data flow để thấy <b>mọi bản sao của dữ liệu</b>. Mỗi bản sao là một nghĩa vụ giữ nhất quán, và bản sao gửi tới bên thứ ba nằm ngoài tầm kiểm soát.</li>
+      <li>Tổ chức mã nguồn theo tính năng ở cấp ngoài cùng giúp ranh giới nghiệp vụ hiện rõ. Theo tầng phù hợp cho ứng dụng nhỏ.</li>
+    </ul>
+    <p><b>Chương tiếp theo:</b> <a href="c04.html">1.4 Client-Server Architecture</a>. Chương này nhìn vào bên trong một ứng dụng. Chương 1.4 nhìn vào ranh giới giữa các tier, đặc biệt là ranh giới giữa trình duyệt và server: ai làm gì, ai tin ai, và điều gì xảy ra trên đường đi của một request.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>David L. Parnas — “On the Criteria To Be Used in Decomposing Systems into Modules”, Communications of the ACM, 15(12), 1972.</li>
+      <li>Martin Fowler — “InversionOfControl”, bliki, martinfowler.com, 2005.</li>
+      <li>Adam Wiggins — <i>The Twelve-Factor App</i>, các yếu tố III (Config), V (Build, release, run), VI (Processes). <a href="https://12factor.net/">12factor.net</a></li>
+      <li>Tom Preston-Werner — <i>Semantic Versioning 2.0.0</i>. <a href="https://semver.org/">semver.org</a></li>
+      <li>npm Docs — <code>package-lock.json</code>, <code>npm ci</code>. <a href="https://docs.npmjs.com/">docs.npmjs.com</a></li>
+      <li>Vite Docs — “Env Variables and Modes”. <a href="https://vite.dev/guide/env-and-mode">vite.dev/guide/env-and-mode</a></li>
+      <li>express-session — README, cảnh báo về MemoryStore. <a href="https://github.com/expressjs/session">github.com/expressjs/session</a></li>
+      <li>Sự cố <code>left-pad</code> (03/2016): bài viết của npm, “kik, left-pad, and npm”, blog.npmjs.org.</li>
+      <li>Sự cố <code>event-stream</code> (11/2018): báo cáo sự cố trên GitHub của dự án và bài phân tích của npm về <code>flatmap-stream</code>.</li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

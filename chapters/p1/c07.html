@@ -1,0 +1,978 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.7 · REST API và API Design — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.7">
+<article id="content" class="doc">
+
+  <h1>Chương 1.7 · REST API và API Design</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Thời lượng ước tính: 4–5 giờ · Tiên quyết: <a href="c06.html">1.6 HTTP, HTTPS, DNS, TCP/IP, TLS</a>, <a href="c04.html">1.4 Client–Server Architecture</a></p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Giải thích được các ràng buộc của REST theo Fielding, và phân biệt REST đúng nghĩa với “HTTP API hướng tài nguyên” mà phần lớn hệ thống dùng trong thực tế. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Thiết kế được tài nguyên và URL cho một miền nghiệp vụ, kể cả các hành động không phải CRUD. <span class="level-tag">L3</span></li>
+      <li>Chọn đúng method và status code, và thiết kế mô hình lỗi thống nhất theo RFC 9457 (Problem Details). <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>So sánh phân trang offset và cursor, và thiết kế lọc, sắp xếp an toàn. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Giải thích vì sao API cần idempotency khi client gửi lại, và mô tả cơ chế <code>Idempotency-Key</code>. <span class="level-tag">L2</span></li>
+      <li>Phân loại thay đổi phá vỡ và không phá vỡ tương thích, và lập được lộ trình tiến hóa API bằng expand/contract và thông báo ngừng hỗ trợ. <span class="level-tag">L3</span> <span class="level-tag">L4</span></li>
+      <li>Đánh giá khi nào nên dùng REST, GraphQL hoặc gRPC, và dùng OpenAPI làm hợp đồng giữa các đội. <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">API là giao diện mà người khác lập trình dựa vào. Code bên trong có thể sửa trong một buổi chiều. Một API đã có client dùng thì khó sửa hơn nhiều, vì mỗi thay đổi phải tính tới những client mà bạn không kiểm soát.</p>
+
+    <h3>API của EAP v0.1</h3>
+    <p>Trong ba tháng đầu, backend của EAP được viết nhanh để kịp pilot. Các endpoint ra đời theo nhu cầu của từng màn hình:</p>
+    <pre><code>POST /api/getDocuments          → trả toàn bộ tài liệu của tenant (có tenant tới 5.000 tài liệu)
+POST /api/deleteDoc             body: {"docId": 42}
+POST /api/updateDocTitle        body: {"docId": 42, "docName": "Quy chế 2026"}
+GET  /api/conversation?convId=7
+POST /api/sendMessage           body: {"convId": 7, "text": "..."}
+Mọi lỗi:  HTTP 200  {"success": false, "message": "Có lỗi xảy ra"}</code></pre>
+    <p>Với SPA do chính đội viết, mọi thứ vẫn chạy. Vấn đề xuất hiện khi đội thứ hai, đội làm ứng dụng di động cho nhân viên hiện trường, bắt đầu dùng API:</p>
+    <ul>
+      <li><b>Không phân biệt được lỗi.</b> Mọi lỗi đều là 200 với cùng một thông điệp. Ứng dụng không biết nên yêu cầu đăng nhập lại, báo “không có quyền”, hay thử lại.</li>
+      <li><b>Tin nhắn bị gửi trùng.</b> Trên mạng di động chập chờn, <code>sendMessage</code> hết thời gian chờ. Ứng dụng gửi lại, và câu hỏi xuất hiện hai lần trong hội thoại, kèm hai lần gọi LLM.</li>
+      <li><b>Danh sách tải chậm.</b> <code>getDocuments</code> trả 5.000 tài liệu (khoảng 2 MB JSON) mỗi lần mở màn hình, trên mạng 4G yếu.</li>
+      <li><b>Một thay đổi nhỏ làm hỏng ứng dụng.</b> Backend đổi tên trường <code>docName</code> thành <code>title</code> cho thống nhất. SPA được deploy cùng lúc nên không sao. Ứng dụng di động phiên bản cũ, vẫn còn trên điện thoại của hàng trăm nhân viên, hiển thị tiêu đề trống.</li>
+    </ul>
+    <p>Mỗi vấn đề có một nguyên lý thiết kế tương ứng: status code và mô hình lỗi chuẩn; idempotency; phân trang; quản lý tương thích. Chương này đi qua từng nguyên lý, rồi thiết kế lại API của EAP.</p>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>Chương 1.6 mô tả HTTP như một giao thức: method, status code, header, cache. Chương này dùng những ngữ nghĩa đó để thiết kế hợp đồng giữa client và server. Chương 1.8 sẽ cài đặt các endpoint này bên trong backend. Những chủ đề có chương riêng sau này:</p>
+    <ul>
+      <li>Idempotency trong hệ phân tán (Chương 5.14).</li>
+      <li>API Gateway (Chương 4.11).</li>
+      <li>Xác thực chuyên sâu (Chương 6.9).</li>
+      <li>Giao tiếp bất đồng bộ (Chương 4.14).</li>
+    </ul>
+
+    <h3>Liên hệ</h3>
+    <p>Mọi bài học về ranh giới tin cậy ở <a href="c04.html">Chương 1.4</a> vẫn áp dụng. API là ranh giới tin cậy, nên thiết kế API đẹp không thay thế cho kiểm tra quyền trên từng tài nguyên. Vấn đề “ứng dụng cũ vẫn chạy” chính là lệch phiên bản giữa client và server, đã gặp ở Chương 1.4. Với ứng dụng di động, mức lệch lớn hơn nhiều, vì người dùng tự quyết định khi nào cập nhật.</p>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 REST là gì, và không phải là gì</h3>
+      <aside class="callout" data-kind="term" data-term="REST" data-vi="Truyền tải trạng thái biểu diễn">
+        <p><strong>REST (Representational State Transfer)</strong> — một phong cách kiến trúc cho hệ thống siêu phương tiện phân tán, được Roy Fielding mô tả trong luận án tiến sĩ năm 2000 (chương 5). REST không phải giao thức hay định dạng. Nó là một tập <em>ràng buộc</em>. Hệ thống tuân theo các ràng buộc đó sẽ có những thuộc tính nhất định, như khả năng mở rộng quy mô, khả năng tiến hóa độc lập giữa client và server, và khả năng tận dụng cache và các chặng trung gian.</p>
+      </aside>
+      <table>
+        <thead><tr><th style="width:22%">Ràng buộc</th><th>Nội dung</th><th style="width:34%">Thuộc tính đạt được</th></tr></thead>
+        <tbody>
+          <tr><td>Client–server</td><td>Tách giao diện khỏi lưu trữ và xử lý dữ liệu</td><td>Client và server tiến hóa độc lập (Chương 1.4)</td></tr>
+          <tr><td>Stateless</td><td>Mỗi request mang đủ thông tin để server hiểu, server không giữ ngữ cảnh phiên giữa các request</td><td>Dễ mở rộng quy mô theo chiều ngang, dễ phục hồi sau lỗi</td></tr>
+          <tr><td>Cache</td><td>Phản hồi phải tự đánh dấu có được cache hay không</td><td>Giảm tương tác, giảm độ trễ (Chương 1.6)</td></tr>
+          <tr><td>Uniform interface</td><td>Giao diện thống nhất cho mọi tài nguyên (xem bên dưới)</td><td>Các thành phần trung gian và client chung hiểu được mọi tương tác</td></tr>
+          <tr><td>Layered system</td><td>Mỗi thành phần chỉ thấy tầng nó tương tác trực tiếp</td><td>Chèn được proxy, cache, load balancer mà client không biết</td></tr>
+          <tr><td>Code-on-demand (tùy chọn)</td><td>Server có thể gửi code để client chạy</td><td>Mở rộng khả năng của client</td></tr>
+        </tbody>
+      </table>
+      <p><b>Uniform interface</b> là ràng buộc trung tâm, gồm bốn phần:</p>
+      <ol>
+        <li>Tài nguyên được định danh, ví dụ bằng URI.</li>
+        <li>Client thao tác tài nguyên qua <em>biểu diễn</em> của nó, như một tài liệu JSON mô tả trạng thái.</li>
+        <li>Thông điệp tự mô tả: method, status code, <code>Content-Type</code> cho biết cách hiểu thông điệp.</li>
+        <li>Siêu phương tiện là động cơ của trạng thái ứng dụng (HATEOAS): client biết làm gì tiếp theo nhờ các liên kết trong phản hồi, không nhờ kiến thức cài sẵn về cấu trúc URL.</li>
+      </ol>
+      <aside class="callout" data-kind="term" data-term="Resource and Representation" data-vi="Tài nguyên và biểu diễn">
+        <p><strong>Tài nguyên (resource)</strong> — bất kỳ khái niệm nào đủ quan trọng để được đặt tên và định danh: một tài liệu, một hội thoại, danh sách tài liệu của một knowledge base, một lần xử lý lại chỉ mục. <strong>Biểu diễn (representation)</strong> — dữ liệu mô tả trạng thái của tài nguyên tại một thời điểm, theo một định dạng (JSON, HTML, PDF). Một tài nguyên có thể có nhiều biểu diễn. Client chọn biểu diễn bằng header <code>Accept</code>, gọi là thương lượng nội dung (content negotiation).</p>
+      </aside>
+      <h4>Mô hình trưởng thành Richardson</h4>
+      <p>Leonard Richardson đề xuất, và Martin Fowler phổ biến (2010), một thang bốn bậc để mô tả một API dùng HTTP “theo kiểu web” tới mức nào:</p>
+      <dl class="concept-grid">
+        <dt>Bậc 0: một endpoint, một method</dt>
+        <dd>Mọi thứ là <code>POST /api</code> với tên hành động trong body. HTTP chỉ là đường ống. Ví dụ: XML-RPC, nhiều dịch vụ SOAP.</dd>
+        <dt>Bậc 1: tài nguyên</dt>
+        <dd>Mỗi tài nguyên có URL riêng, nhưng vẫn dùng một method cho mọi thao tác. API v0.1 của EAP nằm giữa bậc 0 và bậc 1: URL chứa động từ, gần như mọi thứ là POST.</dd>
+        <dt>Bậc 2: method và status code</dt>
+        <dd>Dùng method theo đúng ngữ nghĩa (GET để đọc, DELETE để xóa) và status code để báo kết quả. Cache, gửi lại an toàn, giám sát theo status code đều hoạt động được. <b>Phần lớn API tốt trong thực tế nằm ở bậc này.</b></dd>
+        <dt>Bậc 3: điều khiển bằng siêu phương tiện</dt>
+        <dd>Phản hồi chứa liên kết tới các hành động tiếp theo. Client đi theo liên kết thay vì tự ghép URL. Đây là REST theo đúng định nghĩa của Fielding.</dd>
+      </dl>
+      <aside class="callout" data-kind="opinion">
+        <p>Phần lớn những gì được gọi là “REST API” trong ngành là HTTP API hướng tài nguyên ở bậc 2, không có HATEOAS. Chính Fielding đã viết (2008) rằng một API không được điều khiển bằng siêu phương tiện thì không phải REST. Quan điểm của giáo trình: hãy biết rõ sự khác biệt để dùng từ chính xác, nhưng đừng coi bậc 3 là mục tiêu mặc định.
+          HATEOAS phát huy tác dụng khi client là chương trình chung (như trình duyệt với HTML) và server muốn đổi luồng mà không cần cập nhật client. Với SPA và ứng dụng di động do chính đội viết, client vẫn phải được lập trình để hiểu từng loại liên kết, nên lợi ích thường không bù được chi phí. Một ngoại lệ thực dụng: đưa liên kết <code>next</code> vào phản hồi phân trang, để client không phải tự ghép cursor vào URL (mục 3.4).</p>
+      </aside>
+      <aside class="callout" data-kind="context">
+        <p><b>Session cookie và ràng buộc stateless.</b> EAP lưu session ở server (PostgreSQL, Chương 1.3): request chỉ mang session ID, server phải tra cứu để biết người dùng là ai. Xét chặt, đây là trạng thái phiên phía server, lệch khỏi ràng buộc stateless của Fielding. Đánh đổi này được chấp nhận rộng rãi: thu hồi phiên tức thì và giữ bí mật ở server quan trọng hơn sự thuần khiết.
+          Phần quan trọng của stateless vẫn được giữ: không có trạng thái nằm trong bộ nhớ của một tiến trình cụ thể, nên mọi instance của API đều xử lý được mọi request (Chương 1.3, Chương 4.6).</p>
+      </aside>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “REST là JSON qua HTTP.” <b>Thực tế:</b> REST không quy định định dạng, và dùng JSON qua HTTP không làm một API thành REST. <code>POST /api/getDocuments</code> trả JSON vẫn là bậc 0–1. Điều làm nên một API tốt không phải nhãn REST, mà là việc dùng đúng ngữ nghĩa của HTTP để các thành phần khác (cache, proxy, client, công cụ giám sát) hiểu được.
+          <b>Hệ quả nếu hiểu sai:</b> tranh luận về “có phải REST không” thay vì những câu hỏi thật: client có phân biệt được lỗi không, gửi lại có an toàn không, API có tiến hóa được không.</p>
+      </aside>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 Thiết kế tài nguyên và URL</h3>
+      <p>Bước đầu tiên khi thiết kế API không phải là viết URL, mà là xác định <b>tài nguyên</b>: những khái niệm mà người dùng API cần làm việc với. Với EAP, đó là knowledge base, tài liệu, hội thoại, tin nhắn, phản hồi (feedback) cho một câu trả lời. URL chỉ là tên của chúng.</p>
+      <aside class="callout" data-kind="principle">
+        <p><b>Thiết kế API theo mô hình của người dùng API, không theo cấu trúc bảng của database.</b> API là hợp đồng lâu dài, còn schema của database là chi tiết cài đặt và sẽ thay đổi (Phần II). Nếu API phản chiếu từng bảng, mỗi lần tách bảng hay đổi cột sẽ làm vỡ client, và client phải tự ghép dữ liệu từ nhiều lời gọi.
+          Một tài nguyên có thể ghép từ nhiều bảng (tài liệu kèm trạng thái xử lý), và một bảng có thể không lộ ra ngoài (bảng các đoạn văn bản đã chia nhỏ để tìm kiếm).
+          <br><b>Ngoại lệ:</b> công cụ quản trị nội bộ, hoặc dịch vụ thuần CRUD, có thể chấp nhận API gần với bảng nếu chỉ một đội dùng và cùng deploy.</p>
+      </aside>
+      <h4>Quy tắc đặt URL</h4>
+      <table>
+        <thead><tr><th style="width:28%">Quy tắc</th><th>Nên</th><th>Không nên</th></tr></thead>
+        <tbody>
+          <tr><td>Danh từ, không động từ: method đã là động từ</td><td><code>DELETE /documents/d_41</code></td><td><code>POST /deleteDoc</code></td></tr>
+          <tr><td>Tập hợp dùng số nhiều, phần tử là con của tập hợp</td><td><code>/documents</code>, <code>/documents/d_41</code></td><td><code>/document/list</code>, <code>/getDocument?id=41</code></td></tr>
+          <tr><td>Phân cấp thể hiện quan hệ sở hữu, tối đa khoảng hai cấp</td><td><code>/conversations/c_8f2a/messages</code></td><td><code>/tenants/t_1/kbs/kb_3/documents/d_41/chunks/17</code></td></tr>
+          <tr><td>Truy vấn, lọc và sắp xếp nằm ở query string</td><td><code>/documents?status=failed&amp;sort=-createdAt</code></td><td><code>/documents/failed/sorted-by-date</code></td></tr>
+          <tr><td>Quy ước nhất quán trong toàn bộ API</td><td>Đường dẫn chữ thường nối bằng gạch ngang; trường JSON dùng <code>camelCase</code></td><td>Trộn <code>knowledge_bases</code>, <code>KnowledgeBases</code>, <code>docName</code> và <code>doc_title</code></td></tr>
+        </tbody>
+      </table>
+      <p>Khi tài nguyên con đã có ID duy nhất toàn hệ thống, chỉ cần lồng khi <em>tạo</em> và <em>liệt kê</em>. Thao tác trên một phần tử cụ thể có thể dùng đường dẫn ngắn: <code>POST /knowledge-bases/kb_3/documents</code> để tạo, nhưng <code>GET /documents/d_41</code> để đọc. Cách này tránh URL dài, và tránh việc server phải kiểm tra <code>kb_3</code> có thật sự chứa <code>d_41</code> không.</p>
+
+      <h4>Hành động không phải CRUD</h4>
+      <p>Không phải mọi thao tác đều là tạo, đọc, sửa, xóa. “Xử lý lại chỉ mục cho tài liệu”, “lưu trữ một hội thoại”, “gửi lại email mời” là hành động. Có ba cách mô hình hóa, theo thứ tự ưu tiên:</p>
+      <ol>
+        <li><b>Biến thành thay đổi trạng thái của tài nguyên</b>, nếu hành động thật ra là đổi một thuộc tính: lưu trữ hội thoại là <code>PATCH /conversations/c_8f2a</code> với <code>{"archived": true}</code>.</li>
+        <li><b>Biến thành tài nguyên mới</b>, đặc biệt khi hành động mất thời gian hoặc cần theo dõi: xử lý lại chỉ mục là tạo một job, <code>POST /documents/d_41/reindex-jobs</code>, trả <code>202 Accepted</code> kèm URL của job để theo dõi (chi tiết ở Chương 4.14). Job có ID, trạng thái, thời điểm bắt đầu và kết thúc, và có thể được liệt kê.</li>
+        <li><b>Tài nguyên con mang tên hành động</b>, khi hai cách trên gượng ép: <code>POST /invitations/inv_9/resend</code>. Đây là ngoại lệ có chủ đích, không phải lối thoát cho mọi thao tác.</li>
+      </ol>
+
+      <h4>Định danh</h4>
+      <aside class="callout" data-kind="practice">
+        <p><b>Dùng ID không đoán được và không lộ thông tin.</b> ID tăng dần (<code>/documents/42</code>) cho người ngoài biết hệ thống có khoảng bao nhiêu tài liệu, và mời gọi việc thử <code>/documents/43</code>. Các lựa chọn phổ biến là UUID hoặc ID ngẫu nhiên kèm tiền tố cho biết loại (<code>d_</code> cho tài liệu, <code>c_</code> cho hội thoại). Tiền tố giúp đọc log dễ hơn và bắt lỗi truyền nhầm loại ID.
+          <b>ID khó đoán không thay thế kiểm tra quyền</b>: lỗ hổng BOLA ở <a href="c04.html">Chương 1.4</a> vẫn xảy ra nếu ID bị lộ qua log, URL chia sẻ hay lịch sử trình duyệt. Mỗi request vẫn phải kiểm tra tài nguyên thuộc tenant và người dùng hiện tại. Cách sinh ID và ảnh hưởng của nó tới index sẽ được bàn ở Phần II.</p>
+      </aside>
+      <p><b>Tenant không nằm trong URL của EAP.</b> Không có <code>/tenants/t_1/...</code>. Tenant luôn được lấy từ session (Chương 1.4). Đặt tenant vào URL tạo ra một nguồn thông tin thứ hai mà server phải đối chiếu với session, và một lỗi quên đối chiếu là lộ dữ liệu chéo tenant. API quản trị nội bộ dành cho nhân viên vận hành EAP là trường hợp khác: ở đó tenant đúng là một tài nguyên.</p>
+
+      <h4>Hình dạng của phản hồi</h4>
+      <p>Không bọc mọi phản hồi trong <code>{"success": true, "data": ...}</code>. Status code đã nói thành công hay thất bại, và lớp bọc chỉ lặp lại thông tin đó. Với tập hợp, trả về một <em>object</em> thay vì mảng trần, để có chỗ thêm thông tin phân trang sau này mà không phá vỡ tương thích:</p>
+      <pre><code>GET /api/v1/knowledge-bases/kb_3/documents?limit=2
+
+200 OK
+{
+  "data": [
+    { "id": "d_41", "title": "Quy chế nghỉ phép 2026", "status": "ready",
+      "sizeBytes": 845120, "createdAt": "2026-11-02T03:15:00Z" },
+    { "id": "d_40", "title": "Sổ tay nhân viên", "status": "processing",
+      "sizeBytes": 2310455, "createdAt": "2026-11-01T09:02:00Z" }
+  ],
+  "nextCursor": "eyJ0IjoiMjAyNi0xMS0wMVQwOTowMjowMFoiLCJpZCI6ImRfNDAifQ",
+  "links": { "next": "/api/v1/knowledge-bases/kb_3/documents?limit=2&amp;cursor=eyJ0..." }
+}</code></pre>
+      <p>Thời gian dùng định dạng RFC 3339 theo UTC. Kích thước ghi rõ đơn vị trong tên trường (<code>sizeBytes</code>). Đây là những quy ước nhỏ, nhưng thiếu chúng thì mỗi client phải đoán, và mỗi lần đoán sai là một lỗi.</p>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 Method, status code và mô hình lỗi</h3>
+      <h4>PUT và PATCH</h4>
+      <p><b>PUT</b> thay <em>toàn bộ</em> trạng thái của tài nguyên bằng biểu diễn gửi kèm. Trường nào không gửi được hiểu là bỏ đi hoặc về mặc định. PUT idempotent: gửi hai lần cùng nội dung cho cùng kết quả. <b>PATCH</b> (RFC 5789) sửa một phần, theo một định dạng mô tả thay đổi. Hai định dạng chuẩn:</p>
+      <ul>
+        <li><b>JSON Merge Patch</b> (RFC 7396, <code>application/merge-patch+json</code>): gửi một object chứa những trường cần đổi. Giá trị <code>null</code> nghĩa là xóa trường. Đơn giản và đủ cho phần lớn trường hợp. Hạn chế: không đặt được một trường thành <code>null</code> có nghĩa, và không sửa được từng phần tử của mảng.</li>
+        <li><b>JSON Patch</b> (RFC 6902, <code>application/json-patch+json</code>): một danh sách thao tác (<code>add</code>, <code>remove</code>, <code>replace</code>, <code>move</code>, <code>copy</code>, <code>test</code>) theo đường dẫn. Mạnh hơn, nhưng client khó viết hơn.</li>
+      </ul>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “PUT là sửa, POST là tạo, nên sửa một trường thì dùng PUT với trường đó.” <b>Thực tế:</b> PUT với biểu diễn thiếu trường, theo ngữ nghĩa, là yêu cầu bỏ các trường còn lại. Nếu server cài đặt PUT như “chỉ sửa trường được gửi”, nó đang làm PATCH dưới tên PUT.
+          Client khác đọc tài liệu chuẩn sẽ hiểu sai, và hai client cùng sửa sẽ ghi đè nhau theo cách khó đoán. <b>Hệ quả nếu hiểu sai:</b> client gửi PUT với một trường, server hiểu đúng chuẩn, và xóa sạch phần còn lại của tài nguyên. Hãy chọn một ngữ nghĩa, và ghi rõ trong hợp đồng.</p>
+      </aside>
+
+      <h4>Chọn status code</h4>
+      <table>
+        <thead><tr><th style="width:22%">Tình huống</th><th style="width:16%">Status</th><th>Ghi chú</th></tr></thead>
+        <tbody>
+          <tr><td>Đọc thành công</td><td>200</td><td></td></tr>
+          <tr><td>Tạo thành công</td><td>201</td><td>Kèm header <code>Location</code> trỏ tới tài nguyên mới, và thường kèm biểu diễn của nó</td></tr>
+          <tr><td>Đã nhận, xử lý sau</td><td>202</td><td>Kèm URL để theo dõi tiến trình</td></tr>
+          <tr><td>Thành công, không có nội dung trả về</td><td>204</td><td>Thường dùng cho DELETE</td></tr>
+          <tr><td>Request sai cú pháp: JSON hỏng, tham số sai kiểu</td><td>400</td><td></td></tr>
+          <tr><td>Chưa đăng nhập hoặc session hết hạn</td><td>401</td><td>Client nên đưa người dùng tới trang đăng nhập</td></tr>
+          <tr><td>Đã đăng nhập nhưng không có quyền thực hiện</td><td>403</td><td>Ví dụ: thành viên thường xóa knowledge base</td></tr>
+          <tr><td>Tài nguyên không tồn tại, <em>hoặc</em> thuộc tenant khác</td><td>404</td><td>Không trả 403 cho tài nguyên của tenant khác: 403 xác nhận tài nguyên tồn tại</td></tr>
+          <tr><td>Method không hỗ trợ trên tài nguyên này</td><td>405</td><td>Kèm header <code>Allow</code></td></tr>
+          <tr><td>Xung đột với trạng thái hiện tại</td><td>409</td><td>Tạo knowledge base trùng tên; xóa tài liệu đang được xử lý</td></tr>
+          <tr><td>Điều kiện tiên quyết thất bại</td><td>412</td><td>ETag trong <code>If-Match</code> không khớp: có người đã sửa trước</td></tr>
+          <tr><td>Quá lớn / sai định dạng nội dung</td><td>413 / 415</td><td>Tài liệu vượt 50 MB; gửi file không hỗ trợ</td></tr>
+          <tr><td>Dữ liệu đúng cú pháp nhưng không hợp lệ</td><td>422</td><td>Tiêu đề rỗng, ngày kết thúc trước ngày bắt đầu</td></tr>
+          <tr><td>Vượt giới hạn tần suất hoặc quota</td><td>429</td><td>Kèm <code>Retry-After</code></td></tr>
+          <tr><td>Lỗi không lường trước ở server</td><td>500</td><td>Không lộ stack trace hay câu SQL ra ngoài</td></tr>
+          <tr><td>Phụ thuộc phía sau tạm thời lỗi</td><td>502 / 503 / 504</td><td>Nhà cung cấp LLM lỗi hoặc quá chậm; <code>503</code> có thể kèm <code>Retry-After</code></td></tr>
+        </tbody>
+      </table>
+      <p>Ranh giới giữa 400 và 422 có những cách hiểu khác nhau trong ngành. Điều quan trọng là chọn một quy ước, ghi vào tài liệu, và áp dụng nhất quán. Quy ước của EAP: 400 khi không đọc được request (JSON hỏng, sai kiểu); 422 khi đọc được nhưng vi phạm quy tắc nghiệp vụ hoặc ràng buộc dữ liệu.</p>
+
+      <h4>Mô hình lỗi thống nhất: Problem Details</h4>
+      <aside class="callout" data-kind="term" data-term="Problem Details (RFC 9457)" data-vi="Chi tiết lỗi theo chuẩn">
+        <p><strong>Problem Details</strong> — định dạng chuẩn để mô tả lỗi trong HTTP API (RFC 9457, 2023, thay thế RFC 7807), với <code>Content-Type: application/problem+json</code>. Các trường chuẩn: <code>type</code> (URI định danh loại lỗi, là khóa ổn định để máy đọc), <code>title</code> (mô tả ngắn của loại lỗi), <code>status</code>, <code>detail</code> (giải thích cho lần xảy ra cụ thể), <code>instance</code> (định danh lần xảy ra). API được thêm trường mở rộng.</p>
+      </aside>
+      <pre><code>PATCH /api/v1/documents/d_41
+Content-Type: application/merge-patch+json
+
+{"title": ""}
+
+422 Unprocessable Content
+Content-Type: application/problem+json
+
+{
+  "type": "https://api.eap.example/problems/validation-failed",
+  "title": "Dữ liệu không hợp lệ",
+  "status": 422,
+  "detail": "Một hoặc nhiều trường không thỏa mãn ràng buộc.",
+  "instance": "/api/v1/documents/d_41",
+  "requestId": "req_5b1e93",
+  "errors": [
+    { "pointer": "/title", "code": "required", "message": "Tiêu đề không được để trống." }
+  ]
+}</code></pre>
+      <p>Những gì mô hình này mang lại cho đội di động:</p>
+      <ul>
+        <li><code>type</code> là khóa ổn định để code rẽ nhánh. Code không cần so sánh câu thông báo, vốn sẽ thay đổi và được dịch sang nhiều ngôn ngữ.</li>
+        <li><code>errors</code> chỉ đúng trường bị lỗi, để hiển thị cạnh ô nhập.</li>
+        <li><code>requestId</code> khớp với log ở server, để hỗ trợ người dùng. Chương 6.11 và 6.13 sẽ bàn về log và theo dõi request xuyên hệ thống.</li>
+      </ul>
+      <aside class="callout" data-kind="principle">
+        <p><b>Lỗi là một phần của hợp đồng API, không phải phần phụ.</b> Client dành nhiều code cho các nhánh lỗi không kém nhánh thành công. Danh sách các <code>type</code> lỗi của mỗi endpoint phải được ghi trong tài liệu API, và thêm một loại lỗi mới cũng là một thay đổi cần thông báo.
+          Thông điệp lỗi gửi ra ngoài không được chứa chi tiết nội bộ (stack trace, câu SQL, đường dẫn file), vì chúng giúp kẻ tấn công hiểu hệ thống (OWASP API8: Security Misconfiguration).
+          <br><b>Ngoại lệ:</b> môi trường phát triển có thể trả thêm chi tiết, miễn là cấu hình này không thể bật nhầm ở production.</p>
+      </aside>
+
+      <h4>Chống mất cập nhật bằng ETag và If-Match</h4>
+      <p>Hai quản trị viên cùng mở trang cài đặt của một knowledge base. Người A đổi lời nhắc hệ thống (system prompt) và lưu. Người B, vẫn đang nhìn bản cũ, đổi tên và lưu với toàn bộ biểu diễn cũ. Thay đổi của A biến mất mà không ai biết. Đây là lỗi <b>mất cập nhật</b> (lost update).</p>
+      <p>Cách xử lý bằng HTTP: phản hồi GET kèm <code>ETag</code> (phiên bản của tài nguyên). Khi sửa, client gửi lại ETag trong <code>If-Match</code>. Nếu tài nguyên đã đổi, ETag không còn khớp, và server trả <code>412 Precondition Failed</code>. Client tải lại bản mới, cho người dùng xem thay đổi của người kia, và quyết định.
+        Server có thể bắt buộc dùng <code>If-Match</code> cho một số tài nguyên bằng cách trả <code>428 Precondition Required</code> khi thiếu (RFC 6585). Đây là <b>kiểm soát đồng thời lạc quan</b> (optimistic concurrency control). Chương 2.9 sẽ phân tích nó cùng với khóa ở tầng database.</p>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 Phân trang, lọc và sắp xếp</h3>
+      <p>Mọi tập hợp có thể lớn lên đều phải phân trang <b>ngay từ phiên bản đầu tiên</b>. Thêm phân trang vào một endpoint đang trả toàn bộ là thay đổi phá vỡ tương thích: client cũ chỉ nhận trang đầu và tưởng đó là tất cả.</p>
+      <h4>Offset và cursor</h4>
+      <p><b>Phân trang offset</b> (<code>?offset=40&amp;limit=20</code>) tương ứng với <code>OFFSET 40 LIMIT 20</code> trong SQL. Dễ hiểu, cho phép nhảy tới trang bất kỳ, nhưng có hai vấn đề:</p>
+      <ul>
+        <li><b>Lệch khi dữ liệu thay đổi.</b> Nếu một bản ghi mới được thêm vào đầu danh sách trong lúc người dùng đọc trang 1, trang 2 sẽ lặp lại bản ghi cuối của trang 1. Nếu một bản ghi bị xóa, một bản ghi bị bỏ qua.</li>
+        <li><b>Chậm dần với trang sâu.</b> Database vẫn phải đọc và bỏ qua toàn bộ các dòng trước offset. Trang 500 đắt hơn trang 1 rất nhiều.</li>
+      </ul>
+      <aside class="callout" data-kind="term" data-term="Cursor Pagination (Keyset)" data-vi="Phân trang bằng con trỏ">
+        <p><strong>Phân trang bằng con trỏ (cursor pagination)</strong> — client nhận một con trỏ đánh dấu vị trí của phần tử cuối cùng đã thấy, và gửi lại để lấy trang tiếp theo. Khi con trỏ mã hóa giá trị của các cột sắp xếp, server truy vấn “các bản ghi đứng sau vị trí này”. Cách cài đặt này gọi là <strong>keyset pagination</strong>.</p>
+      </aside>
+      <pre><code>-- Trang tiếp theo của danh sách tài liệu, mới nhất trước.
+-- $2, $3 là (createdAt, id) của phần tử cuối trang trước, giải mã từ cursor.
+SELECT id, title, status, created_at
+FROM documents
+WHERE knowledge_base_id = $1
+  AND (created_at, id) &lt; ($2, $3)  -- id phá thế hòa khi hai tài liệu cùng thời điểm
+ORDER BY created_at DESC, id DESC
+LIMIT 21;                           -- lấy thừa một để biết còn trang sau không</code></pre>
+      <p>Với index trên <code>(knowledge_base_id, created_at, id)</code>, truy vấn này nhảy thẳng tới vị trí cần đọc, nên trang sâu nhanh như trang đầu. Thêm bản ghi mới vào đầu danh sách không làm lệch vị trí. Cái giá: không nhảy được tới “trang 37”, và cột sắp xếp phải có thứ tự xác định (vì vậy cần <code>id</code> để phá thế hòa). Chương 2.7 sẽ đi sâu vào index và kế hoạch truy vấn.</p>
+      <aside class="callout" data-kind="practice">
+        <p><b>Cursor phải mờ (opaque) với client.</b> Mã hóa nó (ví dụ base64 của JSON) và ghi trong tài liệu rằng client không được phân tích nó. Server nhờ vậy giữ quyền đổi cách cài đặt. Mờ không có nghĩa là bí mật: client giải mã được base64, nên server vẫn phải kiểm tra cursor nhận được như mọi dữ liệu đầu vào khác. Nếu cần chống giả mạo, ký cursor.
+          Luôn có <code>limit</code> mặc định và <code>limit</code> tối đa (EAP: mặc định 20, tối đa 100). Một request <code>?limit=1000000</code> không được phép quét cả bảng.</p>
+      </aside>
+      <h4>Lọc và sắp xếp</h4>
+      <p>Lọc và sắp xếp dùng query string với <b>danh sách cho phép</b>: <code>?status=failed&amp;sort=-createdAt</code>, trong đó dấu trừ nghĩa là giảm dần. Chỉ những trường đã khai báo mới được lọc và sắp xếp. Có hai lý do:</p>
+      <ul>
+        <li><b>An toàn.</b> Ghép tên cột từ request vào SQL là lỗ hổng injection.</li>
+        <li><b>Hiệu năng.</b> Mỗi tổ hợp lọc và sắp xếp được hỗ trợ là một cam kết về index. Sắp xếp theo một cột không có index trên bảng lớn có thể làm sập database.</li>
+      </ul>
+      <p>Tổng số bản ghi (<code>totalCount</code>) cũng là một quyết định. Đếm chính xác trên bảng lớn tốn kém. Chỉ trả nó khi giao diện thật sự cần, hoặc trả giá trị ước lượng.</p>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 Idempotency ở tầng API</h3>
+      <p><a href="c04.html">Chương 1.4</a> đã chỉ ra: khi một request hết thời gian chờ, client không biết server đã xử lý hay chưa. Request có thể mất trên đường đi, có thể đã được xử lý nhưng phản hồi bị mất, hoặc vẫn đang được xử lý. Lựa chọn an toàn duy nhất của client là gửi lại. Vì vậy server phải làm cho việc gửi lại an toàn.</p>
+      <aside class="callout" data-kind="term" data-term="Idempotency" data-vi="Tính lũy đẳng">
+        <p><strong>Tính lũy đẳng (idempotency)</strong> — tính chất của một thao tác mà thực hiện một lần hay nhiều lần với cùng đầu vào thì hiệu ứng lên trạng thái hệ thống là như nhau. Với API, nó cho phép client gửi lại request khi không chắc chắn, mà không gây ra hiệu ứng lặp như tạo hai tin nhắn hay trừ tiền hai lần.</p>
+      </aside>
+      <p><b>GET, PUT, DELETE</b> idempotent theo ngữ nghĩa (Chương 1.6), miễn là server cài đặt đúng. <b>POST</b> thì không. Có hai cách làm POST an toàn khi gửi lại:</p>
+      <ol>
+        <li><b>Client tự sinh ID và dùng PUT:</b> <code>PUT /conversations/c_8f2a/messages/m_client_7b2</code>. Gửi lại cùng ID thì server thấy tài nguyên đã tồn tại với cùng nội dung. Cách này đơn giản, nhưng server phải chấp nhận ID do client đặt và kiểm tra nó.</li>
+        <li><b>Khóa idempotency trong header:</b> client sinh một giá trị ngẫu nhiên duy nhất (thường là UUID) cho <em>mỗi ý định</em>, và gửi lại cùng giá trị đó mỗi lần thử lại.</li>
+      </ol>
+      <pre><code>POST /api/v1/conversations/c_8f2a/messages
+Idempotency-Key: 4b2a7c1e-8d3f-4f61-9a0e-2c5d7e9b1f30
+Content-Type: application/json
+
+{"content": "Nhân viên thử việc có được nghỉ phép năm không?"}</code></pre>
+      <p>Cơ chế này được Stripe phổ biến, và đang được IETF chuẩn hóa thành header <code>Idempotency-Key</code> (bản nháp của nhóm httpapi). Hành vi ở server:</p>
+      <table>
+        <thead><tr><th style="width:40%">Tình huống</th><th>Server làm gì</th></tr></thead>
+        <tbody>
+          <tr><td>Khóa mới</td><td>Ghi nhận khóa (kèm dấu vân tay của request: method, đường dẫn, băm của body) ở trạng thái “đang xử lý”, xử lý request, lưu phản hồi vào khóa</td></tr>
+          <tr><td>Khóa đã có, đã xử lý xong, cùng request</td><td>Trả lại phản hồi đã lưu, không xử lý lại</td></tr>
+          <tr><td>Khóa đã có, request trước đó vẫn đang xử lý</td><td><code>409 Conflict</code>; client chờ rồi thử lại</td></tr>
+          <tr><td>Khóa đã có nhưng request khác (body khác)</td><td><code>422</code>: client dùng lại khóa sai cách</td></tr>
+          <tr><td>Endpoint yêu cầu khóa mà request thiếu</td><td><code>400</code></td></tr>
+        </tbody>
+      </table>
+      <p>Khóa được giới hạn theo người dùng (hai người dùng tình cờ trùng khóa không được thấy phản hồi của nhau), và hết hạn sau một khoảng thời gian (Stripe: có thể bị xóa sau 24 giờ). Việc ghi nhận khóa và thực hiện thay đổi phải nhất quán với nhau. Nếu ghi khóa thành công nhưng thay đổi thất bại, hoặc ngược lại, cơ chế mất tác dụng.
+        Đó là bài toán của Chương 2.8 (transaction) và Chương 5.14 (idempotency trong hệ phân tán). Chương này chỉ cần nắm hợp đồng.</p>
+      <aside class="callout" data-kind="context">
+        <p><b>Với endpoint streaming của EAP</b> (Chương 1.6), phản hồi “đã lưu” không phải là một luồng sự kiện để phát lại. Khi khóa đã xử lý xong, server trả về tin nhắn câu trả lời đã lưu (JSON), không gọi LLM lần nữa. Khi khóa đang xử lý (người dùng bấm gửi hai lần), trả <code>409</code>, và giao diện vẫn theo dõi luồng stream đầu tiên. Đây là một chi tiết hợp đồng cần ghi rõ, vì client phải xử lý cả hai dạng phản hồi.</p>
+      </aside>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 Tương thích và tiến hóa API</h3>
+      <aside class="callout" data-kind="term" data-term="Backward Compatibility" data-vi="Tương thích ngược">
+        <p><strong>Tương thích ngược (backward compatibility)</strong> — một phiên bản mới của API mà mọi client viết cho phiên bản cũ vẫn hoạt động đúng. Một <strong>thay đổi phá vỡ</strong> (breaking change) là thay đổi làm ít nhất một client đang hoạt động đúng trở thành hoạt động sai.</p>
+      </aside>
+      <table>
+        <thead><tr><th>Thường không phá vỡ</th><th>Phá vỡ</th></tr></thead>
+        <tbody>
+          <tr><td>Thêm endpoint mới</td><td>Xóa hoặc đổi tên endpoint, trường, tham số</td></tr>
+          <tr><td>Thêm trường mới vào phản hồi</td><td>Đổi kiểu của trường (số thành chuỗi), đổi định dạng (ngày giờ, đơn vị)</td></tr>
+          <tr><td>Thêm tham số tùy chọn vào request</td><td>Biến tham số tùy chọn thành bắt buộc; thêm tham số bắt buộc</td></tr>
+          <tr><td>Nới lỏng kiểm tra đầu vào (cho phép tiêu đề dài hơn)</td><td>Siết chặt kiểm tra đầu vào (tiêu đề ngắn hơn)</td></tr>
+          <tr><td></td><td>Đổi ngữ nghĩa mà không đổi hình dạng (<code>amount</code> từ đồng thành xu; mặc định sắp xếp đổi chiều)</td></tr>
+          <tr><td></td><td>Đổi status code hoặc <code>type</code> lỗi của một tình huống đã có</td></tr>
+          <tr><td></td><td><b>Thêm giá trị mới vào một enum trong phản hồi</b>, nếu client không được thiết kế để chịu được</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Thêm vào thì không bao giờ phá vỡ.” <b>Thực tế:</b> thêm giá trị <code>partially_refunded</code> vào trường <code>status</code> làm vỡ mọi client dùng <code>switch</code> không có nhánh mặc định, mọi client sinh code với enum “đóng” và từ chối giá trị lạ, và mọi báo cáo tính tổng theo các trạng thái đã biết (Ví dụ 2).
+          Thêm trường cũng có thể phá vỡ client kiểm tra schema nghiêm ngặt, từ chối mọi trường lạ. <b>Hệ quả nếu hiểu sai:</b> một thay đổi “an toàn” gây sự cố ở hệ thống đối tác, và bạn chỉ biết khi họ gọi điện.</p>
+      </aside>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Định luật Hyrum:</b> “Với đủ nhiều người dùng của một API, mọi hành vi quan sát được của hệ thống sẽ có người phụ thuộc vào, bất kể bạn đã hứa gì trong hợp đồng.” Thứ tự mặc định của danh sách, độ dài của ID, nội dung của thông báo lỗi, thời gian phản hồi: tất cả đều có thể trở thành hợp đồng ngầm.
+          Hệ quả: hợp đồng tường minh (tài liệu, OpenAPI) là cần nhưng không đủ. Bạn còn cần biết client thật sự dùng API thế nào, qua log, thống kê theo phiên bản client, và kênh liên lạc với đội dùng API.</p>
+      </aside>
+      <h4>Hai phía của tương thích</h4>
+      <p><b>Phía server:</b> thay đổi theo hướng cộng thêm (additive), không xóa, không đổi nghĩa. <b>Phía client:</b> áp dụng nguyên tắc <b>người đọc khoan dung</b> (tolerant reader, Fowler): bỏ qua trường không biết, chỉ đọc những trường cần dùng, có nhánh xử lý cho giá trị enum lạ (ví dụ hiển thị “Trạng thái khác”).
+        Hai phía cùng làm thì mới có tương thích thật. Hợp đồng API của EAP ghi rõ: “client phải bỏ qua trường không biết và chịu được giá trị enum mới”, để việc thêm giá trị trở thành không phá vỡ <em>theo hợp đồng</em>.</p>
+
+      <h4>Chiến lược phiên bản</h4>
+      <table>
+        <thead><tr><th style="width:22%">Cách</th><th>Ví dụ</th><th>Ưu điểm</th><th>Nhược điểm</th></tr></thead>
+        <tbody>
+          <tr><td>Phiên bản trong URL</td><td><code>/api/v1/documents</code></td><td>Rõ ràng, dễ định tuyến, dễ thấy trong log, thử được bằng trình duyệt</td><td>Phiên bản gắn với cả API, nên tăng phiên bản là việc lớn</td></tr>
+          <tr><td>Phiên bản trong header</td><td><code>Accept: application/vnd.eap.v2+json</code> hoặc header riêng</td><td>URL ổn định; có thể đánh phiên bản theo từng tài nguyên</td><td>Khó thấy, khó thử, cache phải xét thêm header (<code>Vary</code>)</td></tr>
+          <tr><td>Phiên bản theo ngày</td><td><code>Stripe-Version: 2024-06-20</code>; mỗi tài khoản gắn với phiên bản lúc đăng ký</td><td>Nhiều thay đổi nhỏ, client nâng cấp khi sẵn sàng</td><td>Server phải duy trì lớp chuyển đổi giữa các phiên bản; tốn công vận hành</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="principle">
+        <p><b>Phiên bản là phương án cuối cùng, không phải công cụ tiến hóa chính.</b> Mỗi phiên bản chính còn sống là một bộ code, test và tài liệu phải duy trì song song. Phần lớn thay đổi nên đi theo hướng cộng thêm trong cùng phiên bản. Chỉ tăng phiên bản chính khi buộc phải phá vỡ, và khi đó công bố lộ trình chuyển đổi.
+          <br><b>Ngoại lệ:</b> API nội bộ mà mọi client do cùng một đội viết và deploy cùng lúc có thể đổi trực tiếp. Nhưng hãy nhớ: ngay khi có ứng dụng di động, “deploy cùng lúc” không còn đúng.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Expand and Contract" data-vi="Mở rộng rồi thu hẹp">
+        <p><strong>Expand/contract</strong> (còn gọi là parallel change) — kỹ thuật thay đổi một giao diện mà không phá vỡ client: (1) <em>mở rộng</em>, thêm cách mới bên cạnh cách cũ; (2) <em>di chuyển</em>, chuyển các client sang cách mới; (3) <em>thu hẹp</em>, xóa cách cũ khi không còn ai dùng. Kỹ thuật này áp dụng cho API, schema database (Chương 2.13) và mọi hợp đồng giữa các thành phần deploy độc lập.</p>
+      </aside>
+      <p>Trong giai đoạn di chuyển, server báo cho client rằng một phần API sắp bị bỏ, bằng hai header chuẩn:</p>
+      <ul>
+        <li><code>Deprecation</code> (RFC 9745) cho biết tài nguyên đã hoặc sẽ ngừng được khuyến nghị kể từ một thời điểm.</li>
+        <li><code>Sunset</code> (RFC 8594) cho biết thời điểm nó dự kiến ngừng phản hồi.</li>
+      </ul>
+      <p>Hai header này kèm tài liệu hướng dẫn chuyển đổi:</p>
+      <pre><code>Deprecation: @1798761600
+Sunset: Wed, 30 Jun 2027 23:59:59 GMT
+Link: &lt;https://docs.eap.example/migrations/v1-documents&gt;; rel="deprecation"; type="text/html"</code></pre>
+      <p>(<code>@1798761600</code> là thời điểm 2027-01-01 00:00 UTC, viết dưới dạng số giây kể từ epoch theo định dạng của RFC 9745.) Header chỉ có ích nếu có người đọc. Vì vậy cần thêm: log và thống kê số request tới phần bị bỏ, theo từng client và phiên bản ứng dụng; thông báo trực tiếp tới đội dùng API; và chỉ thu hẹp khi số liệu cho thấy không còn ai dùng.</p>
+
+      <h4>OpenAPI: hợp đồng đọc được bằng máy</h4>
+      <aside class="callout" data-kind="term" data-term="OpenAPI Specification" data-vi="Đặc tả OpenAPI">
+        <p><strong>OpenAPI Specification</strong> — định dạng chuẩn (YAML hoặc JSON) để mô tả một HTTP API: endpoint, tham số, schema của request và response, mã lỗi, cơ chế xác thực. Từ một tài liệu OpenAPI có thể sinh tài liệu đọc được, sinh type và client cho nhiều ngôn ngữ, kiểm tra request ở server, và phát hiện thay đổi phá vỡ.</p>
+      </aside>
+      <pre><code>paths:
+  /knowledge-bases/{kbId}/documents:
+    get:
+      operationId: listDocuments
+      parameters:
+        - { name: kbId, in: path, required: true, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/DocumentStatus" } }
+      responses:
+        "200":
+          description: Một trang tài liệu
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DocumentPage" }
+        "404": { $ref: "#/components/responses/NotFound" }</code></pre>
+      <p>Có hai cách làm việc với OpenAPI:</p>
+      <ul>
+        <li><b>Spec-first:</b> viết đặc tả trước, thống nhất giữa các đội, rồi cài đặt theo.</li>
+        <li><b>Code-first:</b> sinh đặc tả từ code và annotation.</li>
+      </ul>
+      <p>Mục 7.2 so sánh hai cách. Dù chọn cách nào, giá trị lớn nhất đến từ việc đưa đặc tả vào quy trình:</p>
+      <ul>
+        <li>Sinh type TypeScript cho SPA, để đổi tên trường ở server thì SPA báo lỗi biên dịch.</li>
+        <li>Trong CI, so sánh đặc tả mới với bản đang chạy để phát hiện thay đổi phá vỡ.</li>
+        <li>Test hợp đồng (contract test), kiểm tra cài đặt thật khớp với đặc tả (Chương 5.20).</li>
+      </ul>
+    </div>
+
+    <!-- 3.7 -->
+    <div class="concept">
+      <h3>3.7 REST, GraphQL và gRPC</h3>
+      <p>REST không phải lựa chọn duy nhất. Hai lựa chọn phổ biến khác giải quyết những vấn đề mà REST xử lý kém.</p>
+      <aside class="callout" data-kind="term" data-term="GraphQL" data-vi="GraphQL">
+        <p><strong>GraphQL</strong> — ngôn ngữ truy vấn cho API kèm hệ thống kiểu (type system), trong đó client mô tả chính xác dữ liệu cần lấy, kể cả dữ liệu lồng nhau từ nhiều loại đối tượng, và server trả đúng hình dạng đó, thường qua một endpoint duy nhất.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="gRPC" data-vi="gRPC">
+        <p><strong>gRPC</strong> — framework gọi thủ tục từ xa (RPC) dùng Protocol Buffers để định nghĩa dịch vụ và mã hóa dữ liệu nhị phân, chạy trên HTTP/2. Hỗ trợ bốn kiểu gọi: một request–một response, server stream, client stream, và stream hai chiều. Code client và server được sinh từ file định nghĩa.</p>
+      </aside>
+      <table>
+        <thead><tr><th style="width:18%">Tiêu chí</th><th>REST (HTTP hướng tài nguyên)</th><th>GraphQL</th><th>gRPC</th></tr></thead>
+        <tbody>
+          <tr><td>Vấn đề giải quyết tốt nhất</td><td>API công khai, đa dạng client, tận dụng hạ tầng HTTP</td><td>Nhiều màn hình cần những tổ hợp dữ liệu khác nhau; giảm số lần gọi và dữ liệu thừa</td><td>Giao tiếp nội bộ giữa các dịch vụ, cần hiệu năng và hợp đồng chặt</td></tr>
+          <tr><td>Lấy dữ liệu</td><td>Dễ lấy thừa (over-fetching) hoặc phải gọi nhiều lần (under-fetching)</td><td>Client chọn đúng trường cần</td><td>Theo định nghĩa của từng phương thức</td></tr>
+          <tr><td>Cache của HTTP</td><td>Tự nhiên: GET, ETag, CDN</td><td>Khó: thường là POST tới một endpoint; cần kỹ thuật riêng như persisted query</td><td>Không dùng cache của HTTP</td></tr>
+          <tr><td>Lỗi</td><td>Status code và Problem Details</td><td>Thường trả 200 kèm mảng <code>errors</code>; công cụ dựa trên status code mất tác dụng</td><td>Mã trạng thái riêng của gRPC</td></tr>
+          <tr><td>Rủi ro đặc thù</td><td>Bùng nổ số endpoint cho từng màn hình</td><td>Truy vấn quá sâu hoặc quá đắt; vấn đề N+1 ở resolver (giải bằng gom lô, ví dụ DataLoader); phân quyền theo từng trường</td><td>Trình duyệt không gọi trực tiếp được (cần gRPC-Web và proxy); khó đọc và gỡ lỗi bằng công cụ thông thường</td></tr>
+          <tr><td>Tiến hóa</td><td>Phiên bản và expand/contract</td><td>Thêm trường, đánh dấu <code>@deprecated</code>; thường không đánh phiên bản</td><td>Quy tắc tương thích của Protobuf (không dùng lại số thứ tự trường)</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="context">
+        <p><b>Lựa chọn của EAP v0.1: REST.</b> Có ba client (SPA, ứng dụng di động, bot Teams) với nhu cầu khá giống nhau. API công khai cho tenant được dự kiến. Streaming qua SSE (Chương 1.6) hoạt động tự nhiên trên HTTP. Đội 6 người đã quen HTTP.
+          GraphQL sẽ đáng cân nhắc nếu số màn hình và tổ hợp dữ liệu tăng mạnh, ví dụ bảng điều khiển quản trị nhiều biểu đồ (Chương 4.11 bàn về mẫu Backend for Frontend như một lựa chọn khác). gRPC sẽ đáng cân nhắc cho giao tiếp nội bộ nếu EAP tách thành nhiều dịch vụ (Chương 5.2).</p>
+      </aside>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “GraphQL là thế hệ sau của REST, sẽ thay thế REST.” <b>Thực tế:</b> chúng tối ưu cho những vấn đề khác nhau và chuyển chi phí sang những chỗ khác nhau. GraphQL giảm công sức cho client, nhưng chuyển độ phức tạp sang server: giới hạn độ phức tạp truy vấn, cache, phân quyền theo trường, giám sát hiệu năng từng resolver.
+          <b>Hệ quả nếu hiểu sai:</b> chọn GraphQL cho một API đơn giản vì “hiện đại”, rồi phải tự xây lại những gì HTTP cho sẵn.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 Mô hình trưởng thành Richardson</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart BT
+  L0["Bậc 0 · Một endpoint<br/>POST /api, tên hành động trong body"]
+  L1["Bậc 1 · Tài nguyên<br/>POST /documents/d_41/delete"]
+  L2["Bậc 2 · Method và status code<br/>DELETE /documents/d_41 → 204"]
+  L3["Bậc 3 · Siêu phương tiện<br/>phản hồi chứa liên kết tới hành động tiếp theo"]
+  L0 --> L1 --> L2 --> L3
+  V1["EAP v0.1"] -.-> L1
+  V2["EAP v1"] -.-> L2
+  classDef target fill:#e3f1e6,stroke:#2f7a45,color:#1d2026
+  class L2 target
+      </pre>
+      <figcaption>Mỗi bậc thêm một phần của ngữ nghĩa HTTP. Bậc 2 là nơi phần lớn API tốt dừng lại, và là mục tiêu của EAP.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Đi từ bậc 0 lên bậc 2, API dần dùng HTTP như một giao thức ứng dụng thay vì một đường ống: URL định danh tài nguyên (bậc 1), method và status mang ngữ nghĩa mà proxy, cache và client chung hiểu được (bậc 2). Mỗi bước mang lại lợi ích cụ thể đã thấy ở Chương 1.6: cache cho GET, gửi lại an toàn cho method idempotent, giám sát theo nhóm status.
+      Bậc 3 thêm khả năng đổi luồng mà không cập nhật client, nhưng chỉ có giá trị khi client thật sự đi theo liên kết.</p>
+
+    <h3>4.2 Mô hình tài nguyên của EAP</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  KB["knowledge-bases<br/>kb_3"] -- "chứa" --> DOC["documents<br/>d_41"]
+  DOC -- "có" --> JOB["reindex-jobs<br/>job_12"]
+  KB -- "phạm vi hỏi đáp của" --> CONV["conversations<br/>c_8f2a"]
+  CONV -- "gồm" --> MSG["messages<br/>m_7c1"]
+  MSG -- "nhận" --> FB["feedback"]
+  MSG -. "trích dẫn" .-> DOC
+  S(("tenant và user<br/>lấy từ session")) -.-> KB
+  S -.-> CONV
+      </pre>
+      <figcaption>Năm loại tài nguyên chính và quan hệ giữa chúng. Tenant không xuất hiện trong URL: nó là ngữ cảnh của mọi request, lấy từ session.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Quan hệ “chứa” và “gồm” trở thành URL lồng một cấp khi tạo và liệt kê: <code>POST /knowledge-bases/kb_3/documents</code>, <code>GET /conversations/c_8f2a/messages</code>. Quan hệ “trích dẫn” là một liên kết trong dữ liệu của tin nhắn, không phải một cấp URL.
+      Job xử lý lại chỉ mục là một tài nguyên riêng vì nó có vòng đời riêng (chờ, đang chạy, xong, lỗi). Những khái niệm nội bộ như các đoạn văn bản đã chia nhỏ hay vector embedding (Phần VIII) không lộ ra API.</p>
+
+    <h3>4.3 Offset bị lệch khi có bản ghi mới, cursor thì không</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  subgraph OFF["Offset: limit 3"]
+    direction TB
+    o1["Trang 1 · offset 0<br/>D9 · D8 · D7"] --> o2["D10 được thêm vào đầu danh sách"] --> o3["Trang 2 · offset 3<br/>D7 · D6 · D5<br/>D7 bị lặp lại"]
+  end
+  subgraph CUR["Cursor: limit 3"]
+    direction TB
+    c1["Trang 1<br/>D9 · D8 · D7 · cursor sau D7"] --> c2["D10 được thêm vào đầu danh sách"] --> c3["Trang 2 · sau D7<br/>D6 · D5 · D4<br/>không lặp, không sót"]
+  end
+  OFF ~~~ CUR
+  classDef bad fill:#fde8e8,stroke:#b42318,color:#1d2026
+  classDef good fill:#e3f1e6,stroke:#2f7a45,color:#1d2026
+  class o3 bad
+  class c3 good
+      </pre>
+      <figcaption>Offset đếm vị trí, nên một bản ghi mới đẩy mọi thứ lùi lại. Cursor nhớ “đã đọc tới đâu” theo giá trị, nên không bị ảnh hưởng.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Với danh sách hội thoại hay tin nhắn, nơi bản ghi mới liên tục được thêm vào đầu, lệch kiểu offset xảy ra thường xuyên. Giao diện cuộn vô hạn sẽ hiển thị phần tử trùng, hoặc tệ hơn là bỏ sót. Cursor tránh được vì điều kiện “đứng sau D7” không phụ thuộc vào số phần tử đứng trước. Bản ghi mới D10 không có trong trang 2, đúng như mong đợi: người dùng sẽ thấy nó khi tải lại từ đầu.</p>
+
+    <h3>4.4 Idempotency-Key khi phản hồi bị mất</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  participant App as Ứng dụng di động
+  participant API as EAP API
+  participant DB as PostgreSQL
+  App->>API: POST messages, Idempotency-Key K1
+  API->>DB: ghi khóa K1 đang xử lý
+  API->>DB: tạo tin nhắn m_9, lưu phản hồi vào K1
+  API--xApp: 201 bị mất vì mạng chập chờn
+  Note over App: hết thời gian chờ, không biết server đã xử lý chưa
+  App->>API: gửi lại POST messages, cùng khóa K1
+  API->>DB: tra khóa K1
+  DB-->>API: đã xong, kèm phản hồi đã lưu
+  API-->>App: 201 m_9, không tạo tin nhắn thứ hai
+      </pre>
+      <figcaption>Cùng một ý định mang cùng một khóa qua mọi lần thử. Server nhận ra lần thứ hai và trả lại kết quả của lần đầu.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Đây chính là tình huống “tin nhắn bị gửi trùng” ở phần mở đầu. Điểm mấu chốt: khóa phải được sinh <em>một lần cho mỗi ý định</em> của người dùng (một lần bấm “Gửi”) và giữ nguyên qua các lần thử lại. Nếu ứng dụng sinh khóa mới cho mỗi lần thử, cơ chế vô tác dụng.
+      Sơ đồ cũng che đi một chi tiết khó: hai bước ghi ở server phải nhất quán. Nếu server sập sau khi tạo tin nhắn nhưng trước khi lưu phản hồi vào khóa, lần thử lại sẽ thấy khóa ở trạng thái dở dang. Chương 2.8 và 5.14 giải quyết điều này.</p>
+
+    <h3>4.5 Expand/contract khi đổi tên trường</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  A["Ban đầu<br/>phản hồi có docName"] --> B["Mở rộng<br/>trả cả docName và title<br/>nhận cả hai khi ghi"]
+  B --> C["Di chuyển<br/>SPA và app mới dùng title<br/>docName gắn Deprecation và Sunset"]
+  C --> D["Theo dõi<br/>đếm request từ client<br/>và phiên bản app cũ"]
+  D -- "còn client cũ" --> C
+  D -- "không còn ai dùng<br/>hoặc đã qua Sunset" --> E["Thu hẹp<br/>bỏ docName"]
+  classDef risk fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  class E risk
+      </pre>
+      <figcaption>Đổi tên một trường mà không làm vỡ ứng dụng di động cũ: hai tên cùng tồn tại cho tới khi số liệu cho thấy tên cũ không còn được dùng.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Đây là cách lẽ ra đội EAP đã phải làm khi đổi <code>docName</code> thành <code>title</code>. Bước khó nhất là “theo dõi”: với API trả JSON, server không biết client <em>đọc</em> trường nào. Server chỉ biết <em>ai đang gọi</em>.
+      Vì vậy client nên gửi định danh và phiên bản của mình (ví dụ header <code>User-Agent</code> có dạng <code>EAP-Mobile/2.3.1</code>), và cửa hàng ứng dụng cho biết bao nhiêu người còn dùng phiên bản cũ. Bước thu hẹp được tô màu cảnh báo: đó là lúc client chưa chuyển sẽ hỏng, nên phải là quyết định có số liệu, không phải theo lịch cứng.</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — Thiết kế API cho Knowledge Base và Conversation của EAP</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> Sau các vấn đề ở phần mở đầu, đội EAP quyết định thiết kế lại API thành <code>/api/v1</code>, dùng chung cho SPA, ứng dụng di động và bot Teams. API v0.1 được giữ chạy song song cho tới khi ứng dụng di động cũ hết người dùng. Nguyên tắc: bậc 2 của Richardson, lỗi theo RFC 9457, cursor cho mọi danh sách, OpenAPI spec-first.</p>
+    </aside>
+    <p><b>Bước 1 — Danh sách endpoint.</b></p>
+    <table>
+      <thead><tr><th style="width:44%">Endpoint</th><th>Ý nghĩa</th><th style="width:20%">Thành công</th></tr></thead>
+      <tbody>
+        <tr><td><code>GET /knowledge-bases</code></td><td>Các knowledge base người dùng được truy cập</td><td>200</td></tr>
+        <tr><td><code>POST /knowledge-bases</code></td><td>Tạo knowledge base (quản trị viên tenant)</td><td>201 + <code>Location</code></td></tr>
+        <tr><td><code>GET /knowledge-bases/{kbId}</code></td><td>Chi tiết, kèm <code>ETag</code></td><td>200</td></tr>
+        <tr><td><code>PATCH /knowledge-bases/{kbId}</code></td><td>Sửa tên, system prompt; bắt buộc <code>If-Match</code></td><td>200</td></tr>
+        <tr><td><code>GET /knowledge-bases/{kbId}/documents</code></td><td>Danh sách tài liệu; lọc <code>status</code>; cursor</td><td>200</td></tr>
+        <tr><td><code>POST /knowledge-bases/{kbId}/documents</code></td><td>Tải lên tài liệu (multipart, tối đa 50 MB)</td><td>201 (v0.1 xử lý đồng bộ)</td></tr>
+        <tr><td><code>GET /documents/{docId}</code></td><td>Chi tiết và trạng thái xử lý, kèm <code>ETag</code></td><td>200 hoặc 304</td></tr>
+        <tr><td><code>PATCH /documents/{docId}</code></td><td>Đổi tiêu đề; <code>If-Match</code></td><td>200</td></tr>
+        <tr><td><code>DELETE /documents/{docId}</code></td><td>Xóa tài liệu</td><td>204</td></tr>
+        <tr><td><code>POST /documents/{docId}/reindex-jobs</code></td><td>Xử lý lại chỉ mục</td><td>202 + URL của job</td></tr>
+        <tr><td><code>GET /conversations</code></td><td>Hội thoại của người dùng hiện tại; cursor</td><td>200</td></tr>
+        <tr><td><code>POST /conversations</code></td><td>Tạo hội thoại trong một knowledge base</td><td>201</td></tr>
+        <tr><td><code>PATCH /conversations/{convId}</code></td><td>Đổi tiêu đề, lưu trữ (<code>archived</code>)</td><td>200</td></tr>
+        <tr><td><code>GET /conversations/{convId}/messages</code></td><td>Tin nhắn; cursor</td><td>200</td></tr>
+        <tr><td><code>POST /conversations/{convId}/messages</code></td><td>Gửi câu hỏi; <code>Idempotency-Key</code>; stream nếu <code>Accept: text/event-stream</code></td><td>200 stream hoặc 201</td></tr>
+        <tr><td><code>PUT /messages/{msgId}/feedback</code></td><td>Đánh giá câu trả lời (thích, không thích, ghi chú)</td><td>200</td></tr>
+      </tbody>
+    </table>
+    <p><b>Bước 2 — Các quyết định đáng chú ý, kèm lý do.</b></p>
+    <ul>
+      <li><b>Feedback dùng PUT</b>: mỗi người dùng có tối đa một đánh giá cho mỗi tin nhắn, nên đánh giá là một tài nguyên con duy nhất. Đánh giá lại là thay thế, tự nhiên idempotent, không cần khóa.</li>
+      <li><b>Tải lên trả 201 đồng bộ</b> như ở v0.1 (Chương 1.5): request chờ cho tới khi tài liệu được xử lý xong. Đội ghi rõ trong hợp đồng rằng trường <code>status</code> có thể là <code>processing</code>, và client phải chịu được. Khi chuyển sang xử lý bất đồng bộ (trả 202) ở Chương 4.14, client đã sẵn sàng, và thay đổi không phá vỡ.</li>
+      <li><b>Gửi câu hỏi có hai dạng phản hồi</b> theo <code>Accept</code> (Chương 1.6): SPA và ứng dụng di động nhận stream, bot Teams nhận 201 với tin nhắn hoàn chỉnh. Lỗi kiểm tra (401, 403, 404, 422, 429) luôn trả trước khi stream bắt đầu.</li>
+      <li><b>404 cho mọi tài nguyên ngoài phạm vi</b> của người dùng, kể cả khi nó tồn tại ở tenant khác.</li>
+      <li><b>Trường enum <code>status</code> của tài liệu</b> (<code>uploaded</code>, <code>processing</code>, <code>ready</code>, <code>failed</code>) được ghi rõ là “có thể thêm giá trị mới”. Client phải có nhánh mặc định.</li>
+    </ul>
+    <p><b>Bước 3 — Một luồng hoàn chỉnh.</b> Ứng dụng di động mở danh sách tài liệu, rồi một quản trị viên đổi tiêu đề:</p>
+    <pre><code>GET /api/v1/knowledge-bases/kb_3/documents?status=ready&amp;limit=20
+→ 200 { "data": [ ...20 tài liệu... ], "nextCursor": "eyJ0Ijoi..." }
+
+GET /api/v1/knowledge-bases/kb_3/documents?status=ready&amp;limit=20&amp;cursor=eyJ0Ijoi...
+→ 200 { "data": [ ...20 tài liệu... ], "nextCursor": null }      ← hết danh sách
+
+GET /api/v1/documents/d_41
+→ 200  ETag: "v7"   { "id": "d_41", "title": "Quy chế nghỉ phép 2026", ... }
+
+PATCH /api/v1/documents/d_41
+If-Match: "v7"
+Content-Type: application/merge-patch+json
+{"title": "Quy chế nghỉ phép (sửa đổi 12/2026)"}
+→ 200  ETag: "v8"   { "id": "d_41", "title": "Quy chế nghỉ phép (sửa đổi 12/2026)", ... }
+
+PATCH /api/v1/documents/d_41          ← một quản trị viên khác, vẫn giữ ETag cũ
+If-Match: "v7"
+→ 412  application/problem+json  { "type": ".../problems/precondition-failed", ... }</code></pre>
+    <p><b>Kết quả.</b> Bốn vấn đề ban đầu đều có lời giải trong hợp đồng mới: lỗi phân biệt được nhờ status code và <code>type</code>; gửi lại an toàn nhờ <code>Idempotency-Key</code>; danh sách nhẹ nhờ cursor và <code>limit</code>; thay đổi trường đi theo expand/contract. Đặc tả OpenAPI nằm trong repository, sinh type cho SPA, và CI chặn thay đổi phá vỡ chưa được phê duyệt.</p>
+
+    <h3>Ví dụ 2 — E-commerce: thêm một giá trị enum làm vỡ hệ thống đối tác</h3>
+    <p><b>Bối cảnh.</b> Một nền tảng thương mại điện tử cung cấp API đơn hàng cho các đối tác vận chuyển và kế toán. Trường <code>status</code> của đơn hàng có các giá trị <code>pending</code>, <code>paid</code>, <code>shipped</code>, <code>delivered</code>, <code>refunded</code>. Đội sản phẩm thêm tính năng hoàn tiền một phần, và backend thêm giá trị <code>partially_refunded</code>. Tài liệu được cập nhật, và thay đổi được coi là “chỉ thêm vào”.</p>
+    <p><b>Diễn biến.</b> Trong vòng một tuần:</p>
+    <ul>
+      <li><b>Đối tác kế toán:</b> hệ thống của họ sinh code từ đặc tả cũ với enum đóng. Bộ giải mã JSON ném ngoại lệ với giá trị lạ, nên toàn bộ trang đơn hàng chứa một đơn hoàn tiền một phần không đồng bộ được.</li>
+      <li><b>Đối tác vận chuyển:</b> có một câu lệnh <code>switch</code> không có nhánh mặc định. Đơn <code>partially_refunded</code> rơi vào trạng thái không xác định và bị giao hàng lại.</li>
+      <li><b>Báo cáo doanh thu nội bộ:</b> tính tổng theo năm trạng thái đã biết, nên âm thầm bỏ sót một phần doanh thu.</li>
+    </ul>
+    <p><b>Phân tích.</b> Thay đổi không phá vỡ hình dạng dữ liệu, nhưng phá vỡ <b>giả định</b> của client về tập giá trị. Đây là định luật Hyrum ở dạng rõ nhất: hợp đồng không nói enum là đóng, nhưng mọi client đã coi nó là đóng.</p>
+    <p><b>Lẽ ra nên làm:</b></p>
+    <ol>
+      <li>Ngay từ đầu, ghi trong hợp đồng rằng enum có thể mở rộng, và client phải có nhánh cho giá trị lạ. Với OpenAPI, có thể mô tả rõ điều này trong tài liệu của trường.</li>
+      <li>Cân nhắc mô hình hóa khác: giữ <code>status: refunded</code> cho mọi trường hợp hoàn tiền, và thêm trường mới <code>refundedAmount</code>. Client cũ vẫn hiểu đúng ở mức thô, client mới đọc chi tiết.</li>
+      <li>Coi việc thêm giá trị enum là thay đổi cần thông báo trước, với thời gian cho đối tác chuẩn bị, giống thay đổi phá vỡ.</li>
+      <li>Có môi trường sandbox để đối tác thử phiên bản mới trước khi áp dụng.</li>
+    </ol>
+
+    <h3>Ví dụ 3 — Floor Map kiosk: đồng bộ tiết kiệm bằng ETag và cursor thay đổi</h3>
+    <p><b>Bối cảnh.</b> 40 kiosk trong một trung tâm thương mại cứ 5 phút lại hỏi server có dữ liệu bản đồ và danh sách cửa hàng mới không (Chương 1.4, 1.5). Mạng của trung tâm có băng thông hạn chế. Dữ liệu đầy đủ khoảng 3 MB, nhưng thường chỉ vài cửa hàng thay đổi mỗi ngày.</p>
+    <p><b>Thiết kế, dùng hai cơ chế cho hai loại dữ liệu:</b></p>
+    <ul>
+      <li><b>Bản đồ tầng</b> (ảnh và hình học, ít thay đổi): <code>GET /floors/f_2/map</code> kèm <code>If-None-Match: "m_2026_11_30"</code>. Hầu như luôn nhận <code>304 Not Modified</code> không có body, chỉ vài trăm byte cho header.</li>
+      <li><b>Danh sách cửa hàng</b> (thay đổi lẻ tẻ): <code>GET /stores/changes?cursor=...</code> trả các thay đổi (tạo, sửa, xóa) kể từ vị trí của cursor, kèm cursor mới. Kiosk lưu cursor cục bộ. Lần đồng bộ đầu tiên không có cursor, nên server trả toàn bộ dưới dạng thay đổi.</li>
+    </ul>
+    <pre><code>GET /api/v1/stores/changes?cursor=eyJzZXEiOjQ4MjF9
+→ 200
+{
+  "data": [
+    { "op": "upsert", "store": { "id": "st_88", "name": "Trà Sữa Mây", "floorId": "f_2", ... } },
+    { "op": "delete", "storeId": "st_12" }
+  ],
+  "nextCursor": "eyJzZXEiOjQ4MjN9",
+  "hasMore": false
+}</code></pre>
+    <p><b>Điểm thiết kế quan trọng:</b></p>
+    <ul>
+      <li><b>Xóa phải được biểu diễn thành một thay đổi</b> (<code>op: delete</code>). Nếu server chỉ trả các bản ghi “đã sửa sau thời điểm X”, kiosk không bao giờ biết một cửa hàng đã đóng cửa.</li>
+      <li><b>Cursor dựa trên số thứ tự thay đổi</b> tăng dần ở server, không dựa trên đồng hồ của kiosk. Chương 1.6 đã cho thấy đồng hồ kiosk có thể sai, và đồng hồ của các máy khác nhau không đồng bộ tuyệt đối (Chương 5.4).</li>
+      <li><b>Server có thể từ chối cursor quá cũ</b> (ví dụ kiosk tắt hai tháng), bằng một <code>type</code> lỗi riêng như <code>cursor-expired</code>. Kiosk xử lý bằng cách đồng bộ lại toàn bộ. Đây là một nhánh lỗi được thiết kế trước, không phải ngoại lệ bất ngờ.</li>
+    </ul>
+    <p><b>Kết quả.</b> Một chu kỳ đồng bộ thông thường tốn vài trăm byte thay vì 3 MB: khoảng 40 kiosk × 288 lần/ngày × 3 MB ≈ 34 GB/ngày nếu tải toàn bộ, so với vài MB/ngày với thiết kế này.</p>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Đánh giá thiết kế API v1 của EAP: <b>HTTP API hướng tài nguyên (bậc 2), lỗi RFC 9457, cursor, phiên bản trong URL, OpenAPI spec-first</b>.</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Mọi công cụ HTTP hiểu được: cache, proxy, giám sát theo status code, curl, DevTools.</li>
+          <li>Client phân biệt và xử lý được từng loại lỗi bằng khóa ổn định.</li>
+          <li>Gửi lại an toàn trên mạng không ổn định.</li>
+          <li>Danh sách hoạt động ổn định với dữ liệu lớn và thay đổi liên tục.</li>
+          <li>Hợp đồng đọc được bằng máy: sinh type, kiểm tra thay đổi phá vỡ trong CI.</li>
+          <li>Một API phục vụ cả ba client và API công khai sau này.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Thiết kế ban đầu tốn công hơn: thảo luận tài nguyên, viết đặc tả trước khi code.</li>
+          <li>Một số màn hình cần nhiều lời gọi (lấy thừa hoặc thiếu so với GraphQL).</li>
+          <li>Cursor không cho nhảy tới trang bất kỳ, nên một số giao diện quản trị phải thiết kế lại.</li>
+          <li>Idempotency-Key cần lưu trữ, dọn dẹp, và xử lý nhất quán.</li>
+          <li>Duy trì song song v0.1 và v1 trong thời gian chuyển đổi.</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>Thiết kế tốt không thay thế kiểm tra quyền ở từng tài nguyên (Chương 1.4). Thiết kế cũng không ngăn được định luật Hyrum: client vẫn có thể phụ thuộc vào hành vi ngoài hợp đồng.</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Trung bình: đặc tả, middleware lỗi, phân trang, bảng khóa idempotency.</td></tr>
+        <tr><td>Độ phức tạp</td><td>Phần lớn là độ phức tạp “đúng chỗ”: nó thay cho độ phức tạp mà mỗi client sẽ phải tự xử lý.</td></tr>
+        <tr><td>Khả năng mở rộng quy mô</td><td>Tốt: stateless ở tầng ứng dụng, cache được, cursor ổn định với dữ liệu lớn.</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Tốt nếu kỷ luật tiến hóa (cộng thêm, expand/contract) được tuân thủ và kiểm tra bằng công cụ.</td></tr>
+        <tr><td>Khi nào không phù hợp</td><td>Giao tiếp nội bộ hiệu năng cao giữa nhiều dịch vụ (gRPC); nhiều client với nhu cầu dữ liệu rất khác nhau (GraphQL hoặc BFF).</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 Phân trang offset và cursor</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Offset</th><th>Cursor (keyset)</th></tr></thead>
+      <tbody>
+        <tr><td>Nhảy tới trang bất kỳ</td><td>Có</td><td>Không</td></tr>
+        <tr><td>Hiệu năng trang sâu</td><td>Giảm dần theo offset</td><td>Ổn định, nếu có index phù hợp</td></tr>
+        <tr><td>Ổn định khi dữ liệu thay đổi</td><td>Lặp hoặc sót phần tử</td><td>Không lặp, không sót</td></tr>
+        <tr><td>Sắp xếp tùy ý</td><td>Dễ</td><td>Mỗi kiểu sắp xếp cần cursor và index riêng</td></tr>
+        <tr><td>Độ phức tạp cài đặt</td><td>Thấp</td><td>Trung bình (mã hóa, phá thế hòa)</td></tr>
+        <tr><td>Phù hợp khi</td><td>Bảng quản trị nhỏ, cần số trang</td><td>Cuộn vô hạn, dữ liệu lớn, đồng bộ, API công khai</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.2 Spec-first và code-first</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Spec-first</th><th>Code-first</th></tr></thead>
+      <tbody>
+        <tr><td>Thời điểm thống nhất hợp đồng</td><td>Trước khi code; frontend, mobile và backend làm song song</td><td>Sau khi code; client chờ backend</td></tr>
+        <tr><td>Nguồn sự thật</td><td>Đặc tả; code phải được kiểm tra khớp với nó</td><td>Code; đặc tả là sản phẩm phụ</td></tr>
+        <tr><td>Chất lượng thiết kế</td><td>Buộc nghĩ từ góc nhìn người dùng API</td><td>Dễ phản chiếu cấu trúc nội bộ</td></tr>
+        <tr><td>Rủi ro</td><td>Đặc tả và code lệch nhau nếu không có kiểm tra tự động</td><td>Annotation thiếu hoặc sai làm đặc tả không đầy đủ</td></tr>
+        <tr><td>Phù hợp khi</td><td>Nhiều đội hoặc client bên ngoài; API công khai</td><td>Một đội, API nội bộ, cần đi nhanh</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="opinion">
+      <p>Với EAP, có ba client do hai đội viết và một API công khai sắp tới, nên spec-first đáng chi phí. Điều kiện bắt buộc: CI phải kiểm tra cài đặt khớp với đặc tả, nếu không đặc tả sẽ dần thành tài liệu sai. Nhiều đội thành công với code-first nếu framework sinh đặc tả đầy đủ và đặc tả được review như code. Yếu tố quyết định là đặc tả có được kiểm tra tự động hay không, không phải nó ra đời trước hay sau.</p>
+    </aside>
+
+    <h3>7.3 Đặt phiên bản ở đâu</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>URL (<code>/v1</code>)</th><th>Header hoặc media type</th><th>Theo ngày</th></tr></thead>
+      <tbody>
+        <tr><td>Dễ thấy, dễ thử</td><td>Cao</td><td>Thấp</td><td>Trung bình</td></tr>
+        <tr><td>Mức chi tiết</td><td>Toàn bộ API</td><td>Từng tài nguyên</td><td>Từng thay đổi</td></tr>
+        <tr><td>Chi phí vận hành phía server</td><td>Thấp nếu ít phiên bản chính</td><td>Trung bình</td><td>Cao: lớp chuyển đổi cho mọi phiên bản</td></tr>
+        <tr><td>Phù hợp khi</td><td>Hầu hết API; EAP</td><td>API cần tiến hóa từng tài nguyên độc lập</td><td>API công khai rất lớn, nhiều tích hợp lâu năm</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: Trả 200 cho mọi thứ, kể cả lỗi</h3>
+    <p><b>Biểu hiện:</b> <code>200 {"success": false}</code>. <b>Vì sao sai:</b> mọi công cụ dựa trên status code (giám sát, cache, client HTTP, retry) hiểu sai. Client phải phân tích body để biết có lỗi không. <b>Hậu quả:</b> bảng giám sát báo 100% thành công trong lúc người dùng không làm được gì; proxy có thể cache phản hồi lỗi.
+      <b>Cách tránh:</b> status code đúng nhóm, kèm Problem Details.</p>
+
+    <h3>Sai lầm 2: Endpoint theo màn hình, động từ trong URL</h3>
+    <p><b>Biểu hiện:</b> <code>/getDocumentsForHomePage</code>, <code>/updateDocTitle</code>, <code>/updateDocTags</code>. <b>Vì sao sai:</b> API gắn với một giao diện cụ thể. Mỗi màn hình mới sinh endpoint mới, và các endpoint gần giống nhau có quy tắc kiểm tra khác nhau. <b>Hậu quả:</b> số endpoint bùng nổ, lỗ hổng ở endpoint ít được để ý.
+      <b>Cách tránh:</b> mô hình hóa tài nguyên trước. Màn hình dùng tổ hợp của tài nguyên và tham số truy vấn.</p>
+
+    <h3>Sai lầm 3: Danh sách không phân trang</h3>
+    <p><b>Biểu hiện:</b> “tenant chỉ có vài chục tài liệu”. <b>Vì sao sai:</b> dữ liệu lớn lên, còn thêm phân trang sau là thay đổi phá vỡ. <b>Hậu quả:</b> phản hồi vài MB, timeout, tải database. <b>Cách tránh:</b> cursor và <code>limit</code> tối đa ngay từ phiên bản đầu cho mọi tập hợp có thể lớn lên.</p>
+
+    <h3>Sai lầm 4: Phá vỡ tương thích vì nghĩ chỉ có một client</h3>
+    <p><b>Biểu hiện:</b> đổi tên trường, cập nhật SPA cùng lúc, coi như xong. <b>Vì sao sai:</b> ứng dụng di động cũ, tab trình duyệt mở từ hôm qua, script của tenant, bot vẫn dùng hợp đồng cũ. <b>Hậu quả:</b> lỗi ở những client bạn không thấy (phần mở đầu).
+      <b>Cách tránh:</b> thay đổi theo hướng cộng thêm; expand/contract; kiểm tra thay đổi phá vỡ tự động trong CI.</p>
+
+    <h3>Sai lầm 5: POST tạo dữ liệu không có cách gửi lại an toàn</h3>
+    <p><b>Biểu hiện:</b> client tự động thử lại POST khi timeout. <b>Vì sao sai:</b> timeout không có nghĩa là thất bại. <b>Hậu quả:</b> tin nhắn trùng, đơn hàng trùng, thanh toán hai lần. <b>Cách tránh:</b> <code>Idempotency-Key</code> hoặc ID do client sinh. Client chỉ tự động thử lại POST khi có khóa.</p>
+
+    <h3>Sai lầm 6: Lộ chi tiết nội bộ trong lỗi và trong tài nguyên</h3>
+    <p><b>Biểu hiện:</b> lỗi chứa stack trace hoặc câu SQL; phản hồi chứa mọi cột của bảng, kể cả <code>tenant_id</code>, cờ nội bộ, hoặc trường nhạy cảm. <b>Vì sao sai:</b> giúp kẻ tấn công, và biến chi tiết nội bộ thành hợp đồng ngầm (định luật Hyrum).
+      <b>Hậu quả:</b> lộ thông tin (OWASP API3: lộ thuộc tính); không đổi được schema. <b>Cách tránh:</b> DTO tường minh cho mỗi phản hồi (Chương 1.8); middleware lỗi chuyển mọi ngoại lệ không lường trước thành 500 chung kèm <code>requestId</code>.</p>
+
+    <h3>Sai lầm 7: Lọc và sắp xếp theo bất kỳ trường nào client gửi lên</h3>
+    <p><b>Biểu hiện:</b> <code>?sort=</code> được ghép thẳng vào <code>ORDER BY</code>. <b>Vì sao sai:</b> injection, và truy vấn không có index. <b>Hậu quả:</b> lỗ hổng bảo mật; một request làm chậm cả database. <b>Cách tránh:</b> danh sách cho phép, ánh xạ tên trường của API sang cột; mỗi tổ hợp được hỗ trợ có index.</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Nêu các ràng buộc của REST theo Fielding và bốn phần của uniform interface. Theo mô hình Richardson, API v1 của EAP ở bậc nào, và vì sao không nhắm tới bậc 3?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt PUT và PATCH (kể cả JSON Merge Patch). Một client gửi <code>PUT /documents/d_41</code> với body <code>{"title": "Mới"}</code>: theo ngữ nghĩa chuẩn, điều gì xảy ra với các trường khác?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Trong EAP, khi nào trả 401, 403, 404, 409, 412 và 422? Vì sao tài nguyên của tenant khác trả 404 chứ không phải 403?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Giải thích vì sao “thêm một giá trị enum” có thể là thay đổi phá vỡ. Phía server và phía client mỗi bên cần làm gì để nó không phá vỡ?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao server không thể tự làm POST an toàn khi gửi lại nếu không có thông tin từ client? Thông tin đó là gì, và client phải sinh nó thế nào?</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Người dùng báo: khi cuộn danh sách hội thoại trên ứng dụng di động, đôi khi một hội thoại xuất hiện hai lần. API dùng <code>?page=N&amp;size=20</code>. Phân tích nguyên nhân và đề xuất thay đổi mà không phá vỡ phiên bản ứng dụng hiện tại.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Đội cần đổi trường <code>createdAt</code> từ chuỗi định dạng <code>"02/11/2026 10:15"</code> (giờ Việt Nam) sang RFC 3339 UTC. Có SPA, ứng dụng di động (khoảng 15% người dùng không cập nhật trong 3 tháng) và script của hai tenant. Lập lộ trình.</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Một thành viên đề xuất chuyển API của EAP sang GraphQL “để ứng dụng di động lấy đúng dữ liệu cần, không thừa không thiếu”. Đánh giá đề xuất trong bối cảnh EAP hiện tại.</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p><b>Ràng buộc:</b> client–server, stateless, cache, uniform interface, layered system, code-on-demand (tùy chọn). <b>Uniform interface:</b> định danh tài nguyên; thao tác qua biểu diễn; thông điệp tự mô tả; siêu phương tiện là động cơ của trạng thái ứng dụng (HATEOAS).</p>
+        <p>API v1 của EAP ở bậc 2: tài nguyên có URL, method và status code đúng ngữ nghĩa, chỉ dùng liên kết cho phân trang. Không nhắm bậc 3 vì cả ba client do đội viết và vẫn phải được lập trình cho từng loại hành động. Lợi ích của HATEOAS (đổi luồng mà không cập nhật client) không bù được chi phí thiết kế và cài đặt.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <p>PUT thay toàn bộ trạng thái bằng biểu diễn gửi kèm, và là idempotent. PATCH sửa một phần theo một định dạng thay đổi. Với JSON Merge Patch, gửi object chứa trường cần đổi, <code>null</code> nghĩa là xóa trường.</p>
+        <p>Với <code>PUT {"title": "Mới"}</code>, theo ngữ nghĩa chuẩn, tài nguyên được thay bằng một biểu diễn chỉ có <code>title</code>: các trường còn lại bị bỏ hoặc về mặc định. Server có thể từ chối bằng 422 vì thiếu trường bắt buộc. Muốn chỉ đổi tiêu đề thì dùng <code>PATCH</code> với <code>application/merge-patch+json</code>.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <p>401: chưa đăng nhập hoặc session hết hạn. 403: đã đăng nhập nhưng vai trò không cho phép, ví dụ thành viên xóa knowledge base. 404: tài nguyên không tồn tại hoặc ngoài phạm vi người dùng. 409: xung đột với trạng thái hiện tại, ví dụ tên knowledge base trùng, hay khóa idempotency đang được xử lý. 412: <code>If-Match</code> không khớp ETag. 422: dữ liệu đúng cú pháp nhưng vi phạm quy tắc, ví dụ tiêu đề rỗng.</p>
+        <p>403 cho tài nguyên của tenant khác xác nhận rằng ID đó tồn tại, giúp kẻ tấn công dò ra tài nguyên của tenant khác. 404 không tiết lộ gì, và thống nhất với cách truy vấn luôn lọc theo tenant (Chương 1.4): từ góc nhìn của tenant này, tài nguyên đó không tồn tại.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p>Client thường coi enum là tập đóng: <code>switch</code> không có nhánh mặc định, code sinh từ đặc tả từ chối giá trị lạ, báo cáo tính tổng theo các giá trị đã biết. Giá trị mới làm những client đó lỗi hoặc âm thầm sai, dù hình dạng dữ liệu không đổi.</p>
+        <p><b>Server:</b> ghi trong hợp đồng rằng enum có thể mở rộng; thông báo trước khi thêm; cân nhắc mô hình hóa để giá trị cũ vẫn đúng ở mức thô (thêm trường chi tiết thay vì giá trị mới). <b>Client:</b> người đọc khoan dung, luôn có nhánh cho giá trị lạ, không cấu hình bộ giải mã từ chối giá trị không biết.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p>Hai request POST giống hệt nhau có thể là hai ý định khác nhau (người dùng hỏi cùng một câu hai lần có chủ đích) hoặc một ý định được gửi lại. Server không phân biệt được chỉ từ nội dung.</p>
+        <p>Thông tin cần thiết là một định danh của <em>ý định</em>: <code>Idempotency-Key</code>, hoặc ID tài nguyên do client sinh. Client sinh một giá trị ngẫu nhiên duy nhất (UUID) khi người dùng thực hiện hành động, lưu lại, và dùng đúng giá trị đó cho mọi lần thử lại của hành động này. Hành động mới thì khóa mới.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <p><b>Nguyên nhân:</b> phân trang offset trên danh sách sắp xếp mới nhất trước. Khi có hội thoại mới (hoặc hội thoại cũ được cập nhật và nhảy lên đầu nếu sắp xếp theo thời gian cập nhật) trong lúc người dùng cuộn, mọi phần tử lùi một vị trí, và phần tử cuối trang trước xuất hiện lại ở trang sau.</p>
+        <p><b>Thay đổi không phá vỡ:</b> thêm tham số <code>cursor</code> và trường <code>nextCursor</code> vào phản hồi (cộng thêm), giữ <code>page</code> cho ứng dụng cũ. Phiên bản ứng dụng mới dùng cursor. Ngắn hạn, ứng dụng cũ có thể giảm triệu chứng bằng cách loại phần tử trùng theo ID phía client. Đánh dấu <code>page</code> bằng <code>Deprecation</code>, theo dõi mức dùng, và thu hẹp khi phiên bản cũ hết người dùng.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p>Đổi định dạng của một trường đang có là thay đổi phá vỡ, nên dùng expand/contract:</p>
+        <ol>
+          <li><b>Mở rộng:</b> thêm trường mới, ví dụ <code>createdAtUtc</code> theo RFC 3339, giữ <code>createdAt</code> cũ. Cập nhật đặc tả, ghi <code>createdAt</code> là deprecated.</li>
+          <li><b>Di chuyển:</b> SPA chuyển ngay (deploy cùng server). Phát hành ứng dụng di động mới dùng trường mới. Thông báo hai tenant kèm hướng dẫn và thời hạn. Gắn <code>Deprecation</code> và <code>Sunset</code> cho các phản hồi còn trường cũ.</li>
+          <li><b>Theo dõi:</b> phân loại request theo client và phiên bản (<code>User-Agent</code>, khóa API của tenant). Theo dõi tỉ lệ ứng dụng phiên bản cũ.</li>
+          <li><b>Thu hẹp:</b> chỉ bỏ <code>createdAt</code> khi số liệu cho thấy phiên bản cũ đã gần như hết và hai tenant đã xác nhận, kèm cơ chế buộc cập nhật ứng dụng với phiên bản quá cũ nếu cần. Với 15% người dùng không cập nhật trong 3 tháng, lộ trình nên dài hơn 3 tháng.</li>
+        </ol>
+        <p>Không chọn cách tăng phiên bản chính <code>/v2</code> chỉ vì một trường: chi phí duy trì hai phiên bản lớn hơn nhiều so với giữ một trường cũ thêm vài tháng.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p><b>Điểm hợp lý:</b> GraphQL giảm lấy thừa và giảm số lời gọi, có ích cho ứng dụng di động trên mạng yếu. Hệ thống kiểu là hợp đồng chặt.</p>
+        <p><b>Điểm cần cân nhắc:</b> nhu cầu dữ liệu của ba client khá giống nhau, và số màn hình còn ít, nên lợi ích chưa lớn. Chi phí thì đáng kể:</p>
+        <ul>
+          <li>Đội phải học và vận hành một mô hình mới: giới hạn độ phức tạp truy vấn, N+1 ở resolver, phân quyền theo trường trong hệ thống multi-tenant, giám sát theo resolver.</li>
+          <li>Mất cache HTTP và ngữ nghĩa status code.</li>
+          <li>Streaming câu trả lời cần thêm cơ chế subscription hoặc vẫn giữ endpoint SSE riêng.</li>
+          <li>API công khai cho tenant thường dễ dùng hơn dưới dạng REST.</li>
+        </ul>
+        <p>Vấn đề lấy thừa cụ thể có thể giải bằng cách nhẹ hơn: tham số <code>fields</code> chọn trường, hoặc một endpoint tổng hợp cho màn hình chính của ứng dụng di động.</p>
+        <p><b>Kết luận:</b> chưa chuyển. Đo trước kích thước và số lời gọi trên các màn hình chính của ứng dụng. Đặt điều kiện xem xét lại, ví dụ số client và màn hình tăng mạnh, hoặc có bảng điều khiển phức tạp. Khi đó so sánh GraphQL với mẫu BFF (Chương 4.11).</p>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>Phần quản lý người dùng và nhật ký kiểm toán (audit log) của EAP v0.1 có các endpoint sau, đang được SPA và ứng dụng di động (chỉ dùng hai endpoint đánh dấu *) sử dụng:</p>
+      <pre><code>POST /api/getUsers                 → toàn bộ người dùng của tenant (có tenant 3.000 người), mọi cột của bảng users
+POST /api/addUser       body: {"email", "role", "tenantId"}
+POST /api/changeRole    body: {"userId", "role"}
+POST /api/disableUser   body: {"userId"}
+GET  /api/me *                     → {"id", "email", "role", "tenantId", "passwordHash", ...}
+GET  /api/auditLog?from=01/11/2026&amp;page=3 *   → 50 bản ghi mỗi trang, sắp xếp mới nhất trước
+Mọi lỗi: 200 {"success": false, "message": "..."}</code></pre>
+      <p>Quản trị viên tenant phản ánh: nhật ký kiểm toán đôi khi lặp hoặc thiếu dòng khi xem lúc nhiều người đang thao tác; mời trùng người dùng khi bấm “Mời” hai lần; hai quản trị viên cùng đổi vai trò một người và kết quả khó đoán.</p>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Thiết kế API v1 cho người dùng, lời mời và nhật ký kiểm toán.</li>
+        <li>Lập lộ trình chuyển đổi từ v0.1 sang v1.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>Không được làm hỏng ứng dụng di động đang chạy. Khoảng 20% người dùng không cập nhật ứng dụng trong 2 tháng.</li>
+        <li>Tenant luôn lấy từ session.</li>
+        <li>Đội 6 người, không duy trì hai phiên bản quá 6 tháng.</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li>Liệt kê các vấn đề của API hiện tại, phân loại theo: ngữ nghĩa HTTP, bảo mật, hiệu năng, tương thích.</li>
+        <li>Thiết kế tài nguyên và endpoint v1 (method, URL, status thành công, các <code>type</code> lỗi chính), kể cả cách mời người dùng và cách ngăn mời trùng.</li>
+        <li>Thiết kế phân trang và lọc cho nhật ký kiểm toán.</li>
+        <li>Thiết kế cách xử lý hai quản trị viên cùng đổi vai trò.</li>
+        <li>Lập lộ trình chuyển đổi, nêu rõ cái gì sửa ngay ở v0.1 dù chưa có v1.</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2–L3):</b> tài nguyên và method đúng; status code và Problem Details; cursor cho nhật ký; bỏ <code>tenantId</code> khỏi request.</li>
+        <li><b>Tốt (L3):</b> nhận ra <code>passwordHash</code> trong <code>/api/me</code> là lỗ hổng phải sửa ngay ở v0.1 (bỏ trường là thay đổi phá vỡ về hình dạng, nhưng bắt buộc vì bảo mật); <code>If-Match</code> cho đổi vai trò; chống mời trùng; lộ trình expand/contract cho hai endpoint mà ứng dụng di động dùng.</li>
+        <li><b>Xuất sắc (L4):</b> nhận ra <code>tenantId</code> trong <code>addUser</code> là lỗ hổng tiềm ẩn cần kiểm tra ngay; mô hình hóa lời mời thành tài nguyên riêng; nhật ký kiểm toán không cho sửa và xóa qua API; xử lý trường hợp quản trị viên tự hạ quyền của chính mình hoặc của quản trị viên cuối cùng.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li><code>addUser</code> nhận <code>tenantId</code> từ body: điều gì xảy ra nếu ai đó gửi tenant của người khác? (Chương 1.4)</li>
+        <li><code>GET /api/me</code> trả những trường nào mà client không bao giờ nên thấy?</li>
+        <li>“Mời” khác “tạo người dùng” thế nào? Lời mời có vòng đời riêng (đã gửi, đã chấp nhận, hết hạn, bị hủy).</li>
+        <li>Nhật ký kiểm toán là danh sách mới nhất trước, liên tục có dòng mới: phân trang nào phù hợp?</li>
+        <li>Hai endpoint mà ứng dụng di động dùng cần được đối xử khác các endpoint chỉ SPA dùng thế nào?</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>1. Vấn đề hiện tại.</b></p>
+      <ul>
+        <li><b>Ngữ nghĩa HTTP:</b> POST cho mọi thao tác đọc và ghi; động từ trong URL; lỗi trả 200.</li>
+        <li><b>Bảo mật:</b> <code>passwordHash</code> lộ qua <code>/api/me</code>; <code>getUsers</code> trả mọi cột; <code>tenantId</code> trong body của <code>addUser</code> mời gọi tạo người dùng ở tenant khác nếu server tin nó; không chống mời trùng.</li>
+        <li><b>Hiệu năng:</b> <code>getUsers</code> trả 3.000 bản ghi; nhật ký phân trang offset ngày càng chậm.</li>
+        <li><b>Tương thích và đúng đắn:</b> ngày theo định dạng địa phương; offset lặp hoặc sót dòng; đổi vai trò mất cập nhật.</li>
+      </ul>
+      <p><b>Sửa ngay ở v0.1, không chờ v1:</b></p>
+      <ul>
+        <li>Bỏ <code>passwordHash</code> và các trường nội bộ khỏi <code>/api/me</code> và <code>getUsers</code>. Đây là thay đổi phá vỡ về hình dạng, nhưng không client đúng đắn nào nên dùng các trường này. Kiểm tra log và code của ứng dụng di động để chắc chắn. Bảo mật thắng tương thích.</li>
+        <li>Server bỏ qua <code>tenantId</code> trong body của <code>addUser</code> và luôn dùng tenant từ session.</li>
+        <li>Rà lại log xem đã có ai từng gửi <code>tenantId</code> khác với session chưa.</li>
+      </ul>
+      <p><b>2. API v1.</b></p>
+      <table>
+        <thead><tr><th>Endpoint</th><th>Thành công</th><th>Lỗi chính</th></tr></thead>
+        <tbody>
+          <tr><td><code>GET /me</code></td><td>200: <code>id, email, displayName, role</code></td><td>401</td></tr>
+          <tr><td><code>GET /users?role=&amp;status=&amp;q=&amp;cursor=&amp;limit=</code></td><td>200, trang</td><td>401, 403</td></tr>
+          <tr><td><code>GET /users/{userId}</code></td><td>200 + <code>ETag</code></td><td>404</td></tr>
+          <tr><td><code>PATCH /users/{userId}</code> (<code>role</code>, <code>status: active|disabled</code>), bắt buộc <code>If-Match</code></td><td>200 + <code>ETag</code> mới</td><td>403, 404, 412, 428, 422 <code>last-admin</code></td></tr>
+          <tr><td><code>POST /invitations</code> <code>{email, role}</code></td><td>201 + <code>Location</code></td><td>409 <code>already-member</code>, 409 <code>invitation-pending</code>, 422</td></tr>
+          <tr><td><code>GET /invitations?status=pending</code></td><td>200</td><td></td></tr>
+          <tr><td><code>DELETE /invitations/{invId}</code></td><td>204</td><td>404</td></tr>
+          <tr><td><code>POST /invitations/{invId}/resend</code></td><td>202</td><td>409 nếu đã chấp nhận, 429 nếu gửi lại quá dày</td></tr>
+          <tr><td><code>GET /audit-events?actorId=&amp;action=&amp;after=&amp;before=&amp;cursor=&amp;limit=</code></td><td>200, trang</td><td>403</td></tr>
+        </tbody>
+      </table>
+      <p><b>Các quyết định:</b></p>
+      <ul>
+        <li><b>Lời mời là tài nguyên riêng</b>, có vòng đời: <code>pending</code>, <code>accepted</code>, <code>expired</code>, <code>revoked</code>.</li>
+        <li><b>Chống mời trùng bằng ràng buộc nghiệp vụ:</b> mỗi email chỉ có một lời mời <code>pending</code> trong một tenant (409 kèm liên kết tới lời mời đang có). Cách này tự nhiên hơn và mạnh hơn <code>Idempotency-Key</code>, vì nó cũng chặn hai quản trị viên cùng mời một người. Ràng buộc được đảm bảo bằng unique index ở database (Chương 2.6), không chỉ kiểm tra trong code.</li>
+        <li><b>Nhật ký kiểm toán chỉ có GET</b>, không sửa, không xóa qua API. Lý do giữ lại lâu và bất biến được bàn ở Chương 2.15.</li>
+      </ul>
+      <p><b>3. Nhật ký kiểm toán:</b></p>
+      <ul>
+        <li>Phân trang bằng cursor trên <code>(occurredAt, id)</code> giảm dần, không lặp, không sót khi có dòng mới.</li>
+        <li>Lọc theo danh sách cho phép (<code>actorId</code>, <code>action</code>, khoảng thời gian RFC 3339), mỗi tổ hợp có index.</li>
+        <li><code>limit</code> mặc định 50, tối đa 200.</li>
+        <li>Xuất toàn bộ (ví dụ cho kiểm toán viên) là một job riêng (Chương 4.13), không phải trang cực lớn.</li>
+      </ul>
+      <p><b>4. Hai quản trị viên cùng đổi vai trò:</b> <code>PATCH /users/{id}</code> bắt buộc <code>If-Match</code> (428 nếu thiếu). Người thứ hai nhận 412, giao diện tải lại và hiển thị vai trò hiện tại.</p>
+      <p>Thêm quy tắc nghiệp vụ: không được hạ quyền hoặc vô hiệu hóa quản trị viên cuối cùng của tenant (422 <code>last-admin</code>). Mọi thay đổi vai trò ghi một sự kiện kiểm toán.</p>
+      <p><b>5. Lộ trình:</b></p>
+      <ul>
+        <li><b>Tuần 1:</b> các bản sửa bảo mật ở v0.1.</li>
+        <li><b>Tháng 1:</b> viết đặc tả OpenAPI cho v1, review chung với đội di động. Cài đặt v1 song song, dùng chung tầng nghiệp vụ với v0.1. SPA chuyển sang v1 (deploy cùng server, chuyển ngay).</li>
+        <li><b>Tháng 2:</b> phát hành ứng dụng di động dùng <code>/v1/me</code> và <code>/v1/audit-events</code>. Gắn <code>Deprecation</code> và <code>Sunset</code> (6 tháng) cho <code>/api/me</code> và <code>/api/auditLog</code>. Các endpoint v0.1 chỉ SPA dùng được xóa sau khi SPA đã chuyển và log xác nhận không còn request.</li>
+        <li><b>Tháng 3–6:</b> theo dõi request tới hai endpoint cũ theo phiên bản ứng dụng. Gần hạn Sunset, ứng dụng phiên bản cũ hiển thị yêu cầu cập nhật.</li>
+        <li><b>Tháng 6:</b> thu hẹp dựa trên số liệu.</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li><b>REST</b> là một tập ràng buộc (Fielding). Phần lớn API tốt trong thực tế là HTTP API hướng tài nguyên ở bậc 2 Richardson: dùng đúng method và status code để cả hệ sinh thái HTTP hiểu được.</li>
+      <li><b>Tài nguyên trước, URL sau.</b> Thiết kế theo mô hình của người dùng API, không theo bảng database. Danh từ, số nhiều, lồng tối đa khoảng hai cấp. Hành động phức tạp thành tài nguyên (job). ID khó đoán nhưng vẫn kiểm tra quyền. Tenant lấy từ session.</li>
+      <li><b>Lỗi là một phần của hợp đồng:</b> status code đúng nhóm, Problem Details (RFC 9457) với <code>type</code> ổn định. ETag và <code>If-Match</code> chống mất cập nhật.</li>
+      <li><b>Phân trang mọi tập hợp từ đầu.</b> Cursor ổn định và nhanh với dữ liệu thay đổi. <code>limit</code> tối đa. Lọc và sắp xếp theo danh sách cho phép.</li>
+      <li><b>Gửi lại phải an toàn:</b> PUT và DELETE idempotent theo ngữ nghĩa. POST cần <code>Idempotency-Key</code> hoặc ID do client sinh, một khóa cho mỗi ý định.</li>
+      <li><b>Tiến hóa theo hướng cộng thêm, kết hợp người đọc khoan dung.</b> Expand/contract với <code>Deprecation</code> và <code>Sunset</code>, quyết định thu hẹp bằng số liệu. Phiên bản chính là phương án cuối. Định luật Hyrum nhắc rằng mọi hành vi quan sát được đều có thể thành hợp đồng.</li>
+      <li><b>OpenAPI</b> làm hợp đồng đọc được bằng máy, có giá trị khi được kiểm tra tự động trong CI. GraphQL và gRPC giải những vấn đề khác, với chi phí khác.</li>
+    </ul>
+    <p><b>Chương tiếp theo:</b> <a href="c08.html">1.8 Backend Fundamentals</a>. Chương này thiết kế hợp đồng từ bên ngoài. Chương 1.8 đi vào bên trong server: một request đi qua routing, middleware, kiểm tra dữ liệu, xác thực, logic nghiệp vụ và truy cập dữ liệu thế nào, và cài đặt các endpoint của EAP theo hợp đồng vừa thiết kế.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>Roy T. Fielding — <i>Architectural Styles and the Design of Network-based Software Architectures</i>, luận án tiến sĩ, University of California, Irvine, 2000, chương 5. <a href="https://ics.uci.edu/~fielding/pubs/dissertation/rest_arch_style.htm">ics.uci.edu</a></li>
+      <li>Roy T. Fielding — “REST APIs must be hypertext-driven”, 2008. <a href="https://roy.gbiv.com/untangled/2008/rest-apis-must-be-hypertext-driven">roy.gbiv.com</a></li>
+      <li>Martin Fowler — “Richardson Maturity Model”, 2010; “TolerantReader”, 2011; Danilo Sato — “ParallelChange”, 2014, cùng trên bliki của Fowler. <a href="https://martinfowler.com/">martinfowler.com</a></li>
+      <li>IETF RFC 9110 (HTTP Semantics), RFC 5789 (PATCH), RFC 7396 (JSON Merge Patch), RFC 6902 (JSON Patch), RFC 6585 (428, 429), RFC 3339 (định dạng ngày giờ).</li>
+      <li>IETF RFC 9457 — <i>Problem Details for HTTP APIs</i>, 2023.</li>
+      <li>IETF RFC 9745 — <i>The Deprecation HTTP Response Header Field</i>, 2025; RFC 8594 — <i>The Sunset HTTP Header Field</i>, 2019.</li>
+      <li>IETF HTTPAPI Working Group — <i>The Idempotency-Key HTTP Header Field</i> (Internet-Draft, draft-ietf-httpapi-idempotency-key-header).</li>
+      <li>Stripe API Reference — “Idempotent requests”, “Versioning”. <a href="https://docs.stripe.com/api">docs.stripe.com/api</a></li>
+      <li>OpenAPI Initiative — <i>OpenAPI Specification</i>. <a href="https://spec.openapis.org/oas/latest.html">spec.openapis.org</a></li>
+      <li>Google — <i>API Improvement Proposals</i> (AIP-158 Pagination, AIP-180 Backwards compatibility). <a href="https://google.aip.dev/">google.aip.dev</a></li>
+      <li>Microsoft — <i>Microsoft REST API Guidelines</i>. <a href="https://github.com/microsoft/api-guidelines">github.com/microsoft/api-guidelines</a></li>
+      <li>Hyrum Wright — “Hyrum's Law”. <a href="https://www.hyrumslaw.com/">hyrumslaw.com</a></li>
+      <li>GraphQL Foundation — <i>GraphQL Specification</i>; gRPC — “Core concepts, architecture and lifecycle”. <a href="https://spec.graphql.org/">spec.graphql.org</a> · <a href="https://grpc.io/docs/what-is-grpc/core-concepts/">grpc.io</a></li>
+      <li>OWASP — <i>API Security Top 10</i> (2023). <a href="https://owasp.org/API-Security/">owasp.org/API-Security</a></li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

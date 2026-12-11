@@ -1,0 +1,913 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.9 · Operating System và Process — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.9">
+<article id="content" class="doc">
+
+  <h1>Chương 1.9 · Operating System và Process</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Thời lượng ước tính: 4–5 giờ · Tiên quyết: <a href="c08.html">1.8 Backend Fundamentals</a></p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Giải thích được ranh giới giữa kernel space và user space, và vai trò của system call. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Phân biệt process và thread, và mô tả cấu trúc của một process Node.js: các thread, các vùng bộ nhớ, và cách đo chúng. <span class="level-tag">L2</span></li>
+      <li>Giải thích file descriptor, I/O blocking và non-blocking, và cơ chế epoll mà event loop dựa vào. <span class="level-tag">L2</span></li>
+      <li>Phân biệt SIGTERM và SIGKILL, đọc được mã thoát của process, và thiết kế graceful shutdown cho một server có request dài. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Chẩn đoán được các sự cố cấp process phổ biến: bị OOM killer dừng, hết bộ nhớ heap, hết file descriptor, thread pool bị nghẽn. <span class="level-tag">L3</span></li>
+      <li>Lập được ngân sách tài nguyên cho các process cùng chạy trên một máy chủ, và đánh giá các phương án giới hạn tài nguyên. <span class="level-tag">L3</span> <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Với bạn, backend là các route, service và repository của Chương 1.8. Với hệ điều hành, nó chỉ là một process: một không gian bộ nhớ, vài thread, một bảng file descriptor, và một mã định danh có thể nhận tín hiệu. Phần lớn những sự cố “không hiểu nổi” của backend được giải thích ngay ở mức này.</p>
+
+    <h3>Buổi sáng có năm người cùng tải tài liệu</h3>
+    <p>EAP pilot chạy trên một máy chủ 2 vCPU, 4 GB RAM. Nginx, process Node.js của API và PostgreSQL cùng chạy trên máy này (Chương 1.5). Phiên bản đầu tiên của tính năng tải tài liệu lên staging nhận file bằng <code>multer.memoryStorage()</code>, trước khi được sửa như Ví dụ 1 của <a href="c08.html">Chương 1.8</a>. Nó chạy ổn suốt hai tuần thử nghiệm.</p>
+    <p>Sáng thứ Hai của tuần pilot, phòng nhân sự của một tenant bắt đầu đưa tài liệu lên hệ thống. Năm người, mỗi người một bộ sổ tay 40–50 MB, bấm tải lên trong vòng một phút. Chuyện xảy ra:</p>
+    <ul>
+      <li>Cả năm upload thất bại với lỗi 502 từ Nginx.</li>
+      <li>Ba người dùng khác đang chat thấy câu trả lời bị cắt ngang.</li>
+      <li>Mười giây sau mọi thứ hoạt động lại, nhưng ai thử tải lại thì sự cố lặp lại.</li>
+    </ul>
+    <p>Log của ứng dụng không có dòng lỗi nào: dòng cuối cùng là một request bình thường. Log của hệ thống thì có:</p>
+    <pre><code>$ journalctl -u eap-api --since "09:10"
+eap-api.service: Main process exited, code=killed, status=9/KILL
+eap-api.service: Failed with result 'signal'.
+eap-api.service: Scheduled restart job, restart counter is at 3.
+
+$ dmesg -T | grep -i "out of memory"
+[Mon Dec 14 09:12:41 2026] Out of memory: Killed process 2143 (node) total-vm:5129872kB,
+                           anon-rss:2611304kB, file-rss:0kB, shmem-rss:0kB, UID:998 pgtables:6120kB oom_score_adj:0</code></pre>
+    <p>(Số liệu minh họa.) Không có exception nào được ném ra, nên không có gì để bắt. Hệ điều hành đã dừng process bằng một tín hiệu mà process không thể chặn, vì toàn máy sắp hết bộ nhớ.</p>
+    <p>Để hiểu tại sao, và để thiết kế sao cho chuyện này không xảy ra, cần nhìn server bằng con mắt của hệ điều hành. Chương này làm việc đó, và Ví dụ 1 phân tích trọn vẹn sự cố trên.</p>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>Chương 1.8 xây dựng logic bên trong process. Chương này nhìn process từ bên ngoài: hệ điều hành cấp cho nó những gì, giới hạn nó ra sao, và giao tiếp với nó thế nào. Hai chương tiếp theo dùng nền tảng này:</p>
+    <ul>
+      <li>Chương 1.10 đi vào bên trong runtime: event loop chi tiết, garbage collection, race condition.</li>
+      <li>Chương 1.11 dùng các cơ chế của kernel (namespaces, cgroups) để giải thích container.</li>
+    </ul>
+    <p>Các khái niệm ở đây cũng là ngôn ngữ chung khi đọc tài liệu vận hành của mọi hệ thống: database, message broker hay reverse proxy đều là process với cùng những tài nguyên và giới hạn.</p>
+
+    <h3>Phạm vi</h3>
+    <aside class="callout" data-kind="note">
+      <p>Chương dùng Linux làm ví dụ, vì đó là hệ điều hành của phần lớn máy chủ, kể cả bên trong container. Các khái niệm (system call, process, thread, file descriptor, signal, bộ nhớ ảo) tồn tại ở mọi hệ điều hành hiện đại với tên gọi và chi tiết khác nhau. Mục tiêu là hiểu đủ để thiết kế và chẩn đoán, không phải để viết kernel. Người muốn đi sâu nên đọc <i>Operating Systems: Three Easy Pieces</i> (đọc miễn phí).</p>
+    </aside>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 Kernel, user space và system call</h3>
+      <aside class="callout" data-kind="term" data-term="Kernel Space vs User Space" data-vi="Không gian kernel và không gian người dùng">
+        <p><strong>Kernel</strong> — phần lõi của hệ điều hành, chạy ở chế độ đặc quyền của CPU, có toàn quyền với phần cứng và bộ nhớ. <strong>User space</strong> — nơi các chương trình thông thường chạy, ở chế độ hạn chế của CPU: không được trực tiếp truy cập phần cứng, bộ nhớ của process khác, hay các cấu trúc của kernel. Ranh giới này do CPU cưỡng chế, không phải do quy ước.</p>
+      </aside>
+      <p>Vì sao cần ranh giới này? Nếu mọi chương trình tự điều khiển card mạng và ổ đĩa, một bug trong một chương trình có thể làm hỏng dữ liệu của mọi chương trình khác, và một chương trình độc hại có thể đọc bộ nhớ của tất cả. Kernel đứng giữa để <b>chia sẻ</b> phần cứng giữa nhiều chương trình, và <b>cô lập</b> chúng khỏi nhau.</p>
+      <aside class="callout" data-kind="term" data-term="System Call" data-vi="Lời gọi hệ thống">
+        <p><strong>Lời gọi hệ thống (System Call)</strong> — cách duy nhất để một chương trình trong user space yêu cầu kernel làm việc thay mình: mở file, đọc socket, cấp phát bộ nhớ, tạo process, gửi tín hiệu. CPU chuyển sang chế độ đặc quyền, kernel kiểm tra quyền và tham số, thực hiện, rồi trả kết quả và chuyển về chế độ thường.</p>
+      </aside>
+      <p>Khi server Node.js của EAP phục vụ một request, những gì kernel thấy là một chuỗi system call. Công cụ <code>strace</code> cho phép quan sát chúng:</p>
+      <pre><code>$ sudo strace -f -p 2143 -e trace=accept4,epoll_wait,read,writev,close
+epoll_wait(13, [{events=EPOLLIN, data={u32=18}}], 1024, 9873) = 1   ← có kết nối mới trên socket đang nghe
+accept4(18, {sa_family=AF_INET, sin_port=htons(51244), sin_addr=inet_addr("127.0.0.1")}, ..) = 27
+epoll_wait(13, [{events=EPOLLIN, data={u32=27}}], 1024, 9871) = 1   ← kết nối 27 có dữ liệu
+read(27, "GET /api/v1/documents/d_41 HTTP/1.0\r\nHost: app.eap.example\r\n"..., 65536) = 712
+writev(23, [{iov_base="\0\0\0\243Q\0\0\0\235SELECT ...", ...}], 1) = 163      ← gửi truy vấn tới PostgreSQL
+epoll_wait(13, [{events=EPOLLIN, data={u32=23}}], 1024, 9870) = 1   ← PostgreSQL trả lời
+read(23, "T\0\0\0\203\0\5id\0...", 65536) = 412
+writev(27, [{iov_base="HTTP/1.1 200 OK\r\nContent-Type: application/json"...}], 1) = 587</code></pre>
+      <p>(Rút gọn, minh họa.) Toàn bộ HTTP, JSON, Express, service và repository của Chương 1.8 nằm giữa các dòng này, trong user space. Kernel chỉ thấy: chờ sự kiện, nhận kết nối, đọc byte, ghi byte. Request dùng HTTP/1.0 vì Nginx mặc định chuyển tiếp bằng HTTP/1.0 (Chương 1.6).</p>
+      <aside class="callout" data-kind="foundation">
+        <p><b>System call có chi phí.</b> Mỗi lần chuyển sang kernel và quay về tốn thời gian nhiều hơn một lời gọi hàm thông thường nhiều lần, và còn làm nguội bộ nhớ đệm của CPU. Đây là lý do thư viện I/O dùng bộ đệm: đọc 64 KB một lần thay vì một byte mỗi lần. Đây cũng là lý do <code>writev</code> gửi nhiều mảnh dữ liệu trong một system call.
+          Với ứng dụng web, chi phí này hiếm khi là điểm nghẽn chính, vì độ trễ mạng và database lớn hơn nhiều bậc (Chương 1.5). Nhưng nó giải thích vì sao “đọc từng dòng một” từ file lớn có thể chậm bất ngờ.</p>
+      </aside>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 Process, thread và bộ nhớ</h3>
+      <aside class="callout" data-kind="term" data-term="Process vs Thread" data-vi="Tiến trình và luồng">
+        <p><strong>Tiến trình (process)</strong> — một chương trình đang chạy cùng toàn bộ tài nguyên kernel cấp cho nó: không gian địa chỉ bộ nhớ riêng, bảng file descriptor, biến môi trường, thư mục làm việc, user và quyền, và ít nhất một thread. <strong>Luồng (thread)</strong> — một dòng thực thi bên trong process, có stack và thanh ghi riêng, nhưng <em>dùng chung</em> bộ nhớ và tài nguyên với các thread khác cùng process. Kernel lập lịch chạy các thread, không phải các process.</p>
+      </aside>
+      <table>
+        <thead><tr><th style="width:22%">Tiêu chí</th><th>Nhiều process</th><th>Nhiều thread trong một process</th></tr></thead>
+        <tbody>
+          <tr><td>Bộ nhớ</td><td>Tách biệt: process này không đọc được bộ nhớ process kia</td><td>Dùng chung: mọi thread thấy cùng dữ liệu</td></tr>
+          <tr><td>Một bên bị lỗi nghiêm trọng</td><td>Chỉ process đó chết</td><td>Cả process chết, kéo theo mọi thread</td></tr>
+          <tr><td>Giao tiếp</td><td>Qua kernel: pipe, socket, file, bộ nhớ chia sẻ tường minh</td><td>Trực tiếp qua bộ nhớ chung, nhanh nhưng cần đồng bộ (Chương 1.10)</td></tr>
+          <tr><td>Chi phí tạo và chuyển đổi</td><td>Cao hơn</td><td>Thấp hơn</td></tr>
+        </tbody>
+      </table>
+      <p>Sự cô lập giữa các process là nền tảng an toàn của máy chủ: PostgreSQL bị lỗi không làm hỏng bộ nhớ của Nginx. Đó cũng là lý do PostgreSQL chọn mô hình một process cho mỗi kết nối (Chương 1.8): một kết nối gặp lỗi nghiêm trọng không làm hỏng bộ nhớ của các kết nối khác.</p>
+      <h4>Một process Node.js có bao nhiêu thread?</h4>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Node.js là đơn luồng.” <b>Thực tế:</b> code JavaScript của bạn chạy trên <em>một</em> thread chính, nơi có event loop. Nhưng process Node.js có nhiều thread:</p>
+        <ul>
+          <li>Thread chính chạy JavaScript.</li>
+          <li>Một thread pool của thư viện libuv, mặc định 4 thread (đổi được bằng biến môi trường <code>UV_THREADPOOL_SIZE</code>), làm những việc không làm được theo kiểu non-blocking (mục 3.4).</li>
+          <li>Các thread nội bộ của V8 cho garbage collection và biên dịch.</li>
+        </ul>
+        <p>Lệnh <code>ps -o nlwp -p &lt;pid&gt;</code> thường cho thấy khoảng mười thread. <b>Hệ quả nếu hiểu sai:</b> không hiểu vì sao một thao tác “bất đồng bộ” như băm mật khẩu hay đọc file vẫn có thể làm các request khác chậm đi (Câu 7, Chương 1.10).</p>
+      </aside>
+
+      <h4>Bộ nhớ ảo</h4>
+      <aside class="callout" data-kind="term" data-term="Virtual Memory" data-vi="Bộ nhớ ảo">
+        <p><strong>Bộ nhớ ảo (Virtual Memory)</strong> — cơ chế mà mỗi process thấy một không gian địa chỉ riêng, liên tục và rất lớn. Kernel và phần cứng ánh xạ từng trang (page, thường 4 KB) của không gian đó tới RAM thật, hoặc chưa ánh xạ cho tới khi được dùng. Hai process có thể dùng cùng một địa chỉ ảo mà trỏ tới hai vùng RAM khác nhau.</p>
+      </aside>
+      <p>Hệ quả: lượng bộ nhớ một process “có” không phải là một con số duy nhất.</p>
+      <table>
+        <thead><tr><th style="width:28%">Chỉ số</th><th>Ý nghĩa</th><th style="width:30%">Xem ở đâu</th></tr></thead>
+        <tbody>
+          <tr><td>VSZ / total-vm</td><td>Tổng không gian địa chỉ đã đặt chỗ, kể cả phần chưa bao giờ dùng. Thường lớn và ít ý nghĩa</td><td><code>ps</code>, dòng log của OOM killer</td></tr>
+          <tr><td>RSS (resident set size)</td><td>Phần đang thật sự nằm trong RAM. Đây là con số quan trọng khi máy sắp hết bộ nhớ</td><td><code>ps</code>, <code>/proc/&lt;pid&gt;/status</code> (VmRSS), <code>process.memoryUsage().rss</code></td></tr>
+          <tr><td><code>heapUsed</code> / <code>heapTotal</code></td><td>Bộ nhớ của các đối tượng JavaScript trong heap do V8 quản lý</td><td><code>process.memoryUsage()</code></td></tr>
+          <tr><td><code>external</code>, <code>arrayBuffers</code></td><td>Bộ nhớ nằm ngoài heap V8 nhưng do đối tượng JavaScript giữ, đặc biệt là <code>Buffer</code>. Dữ liệu file và dữ liệu mạng thường nằm ở đây</td><td><code>process.memoryUsage()</code></td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Hai giới hạn bộ nhớ khác nhau.</b> V8 đặt một giới hạn cho heap của nó. Giá trị mặc định phụ thuộc phiên bản Node.js và lượng RAM của máy; xem bằng <code>v8.getHeapStatistics().heap_size_limit</code>, đổi bằng <code>--max-old-space-size</code>. Khi heap chạm giới hạn, V8 dừng process với thông báo “JavaScript heap out of memory”.
+          Nhưng <code>Buffer</code> nằm ngoài heap và <b>không</b> bị giới hạn này chặn. Một process giữ nhiều Buffer lớn có thể dùng RAM vượt xa giới hạn heap, cho tới khi chạm giới hạn của hệ điều hành (mục 3.6). Upload giữ trong bộ nhớ chính là trường hợp này.</p>
+      </aside>
+      <p>Linux mặc định cho phép các process đặt chỗ nhiều bộ nhớ ảo hơn RAM thật (overcommit), với giả định rằng không phải ai cũng dùng hết những gì đã xin. Phần lớn thời gian giả định này đúng và giúp tận dụng RAM. Khi nó sai, tức nhiều process cùng thật sự dùng bộ nhớ đã xin, kernel phải chọn một process để dừng (mục 3.6).</p>
+      <p>RAM không được process nào dùng cũng không bỏ phí. Kernel dùng nó làm <b>page cache</b> cho dữ liệu file vừa đọc hoặc ghi, và trả lại khi process cần. Vì vậy, cột “free” của lệnh <code>free</code> thường nhỏ trên máy chủ khỏe mạnh. Con số cần nhìn là “available”.</p>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 Lập lịch và context switch</h3>
+      <p>Máy chủ của EAP có 2 vCPU nhưng chạy hàng trăm thread: của Node.js, của các process PostgreSQL, của Nginx, của hệ điều hành. <b>Bộ lập lịch</b> (scheduler) của kernel quyết định thread nào được chạy trên CPU nào, trong bao lâu.</p>
+      <ul>
+        <li><b>Phân chia thời gian theo kiểu preemptive.</b> Một thread không thể chiếm CPU mãi. Kernel có thể ngắt nó bất kỳ lúc nào để nhường cho thread khác. Bộ lập lịch mặc định của Linux là CFS trong nhiều năm; từ kernel 6.6, nó được thay bằng EEVDF. Với người viết ứng dụng, ý chính không đổi: các thread sẵn sàng chạy được chia sẻ CPU một cách công bằng theo trọng số.</li>
+        <li><b>Thread đang chờ I/O không tốn CPU.</b> Thread gọi <code>read</code> trên socket chưa có dữ liệu sẽ bị đưa ra khỏi hàng chờ chạy cho tới khi dữ liệu tới.</li>
+      </ul>
+      <aside class="callout" data-kind="term" data-term="Context Switch" data-vi="Chuyển ngữ cảnh">
+        <p><strong>Chuyển ngữ cảnh (Context Switch)</strong> — việc CPU dừng một thread và chạy thread khác: lưu thanh ghi và trạng thái của thread cũ, nạp của thread mới, và nếu khác process thì đổi cả bảng ánh xạ bộ nhớ. Mỗi lần tốn cỡ micro giây, cộng thêm chi phí gián tiếp vì bộ nhớ đệm của CPU phải “làm nóng” lại.</p>
+      </aside>
+      <aside class="callout" data-kind="principle">
+        <p><b>Số thread đang chạy hữu ích bị giới hạn bởi số nhân CPU, không phải bởi số thread tạo được.</b> Với việc nặng CPU (trích văn bản PDF, nén, băm mật khẩu), chạy 50 thread trên 2 nhân không nhanh hơn chạy 2 thread. Nó chậm hơn, vì phải chuyển ngữ cảnh liên tục và tranh nhau bộ nhớ đệm.
+          Với việc chủ yếu chờ I/O, có thể có nhiều thread hoặc nhiều thao tác đồng thời hơn số nhân, vì phần lớn thời gian chúng không cần CPU. Phân biệt việc nặng CPU (CPU-bound) và việc nặng I/O (I/O-bound) là bước đầu của mọi quyết định về concurrency (Chương 1.10).
+          <br><b>Ngoại lệ:</b> trên máy có nhiều tenant ảo hóa, vCPU có thể bị “mượn” bởi máy ảo khác (steal time). Số nhân danh nghĩa không phải lúc nào cũng là năng lực thật.</p>
+      </aside>
+      <p><b>Load average</b> (lệnh <code>uptime</code>, <code>top</code>) là số thread trung bình đang chạy hoặc chờ được chạy trong 1, 5, 15 phút. Trên Linux, nó tính cả các thread đang chờ I/O đĩa ở trạng thái không ngắt được.
+        Load average 6 trên máy 2 vCPU nghĩa là có việc phải xếp hàng chờ CPU, <em>hoặc</em> có nhiều thread đang kẹt chờ đĩa. Cần nhìn thêm mức dùng CPU và I/O wait để biết là trường hợp nào.</p>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 File descriptor: mọi thứ là file</h3>
+      <aside class="callout" data-kind="term" data-term="File Descriptor" data-vi="Bộ mô tả file">
+        <p><strong>Bộ mô tả file (File Descriptor, fd)</strong> — một số nguyên nhỏ mà kernel trả cho process khi process mở một tài nguyên I/O, và process dùng số đó trong các system call sau (<code>read(27, ...)</code>). Mỗi process có bảng fd riêng. Theo quy ước, 0, 1, 2 là stdin, stdout, stderr.</p>
+      </aside>
+      <p>Trên Unix, rất nhiều thứ được biểu diễn bằng fd:</p>
+      <ul>
+        <li>File thường.</li>
+        <li><b>Socket</b>: mỗi kết nối TCP đang mở, kể cả socket đang nghe trên port 3000.</li>
+        <li>Pipe giữa các process.</li>
+        <li>Chính đối tượng epoll mà event loop dùng.</li>
+      </ul>
+      <p>Hệ quả là các thứ rất khác nhau dùng chung một giới hạn:</p>
+      <pre><code>$ ls -l /proc/2143/fd | head
+lr-x------ 1 eap eap 64 Dec 14 09:20 0 -&gt; /dev/null
+l-wx------ 1 eap eap 64 Dec 14 09:20 1 -&gt; socket:[88231]     ← stdout tới journald
+lrwx------ 1 eap eap 64 Dec 14 09:20 13 -&gt; anon_inode:[eventpoll]
+lrwx------ 1 eap eap 64 Dec 14 09:20 18 -&gt; socket:[88305]    ← đang nghe 127.0.0.1:3000
+lrwx------ 1 eap eap 64 Dec 14 09:20 23 -&gt; socket:[90112]    ← kết nối trong pool PostgreSQL
+lrwx------ 1 eap eap 64 Dec 14 09:20 27 -&gt; socket:[90455]    ← kết nối từ Nginx
+lr-x------ 1 eap eap 64 Dec 14 09:20 31 -&gt; /var/lib/eap/files/t_7/d_41.pdf
+
+$ grep "open files" /proc/2143/limits
+Max open files            65536                524288               files</code></pre>
+      <p>Mỗi request đang xử lý của EAP có thể giữ nhiều fd cùng lúc: kết nối từ Nginx, kết nối mượn từ pool, kết nối tới nhà cung cấp LLM, file đang đọc. Khi process chạm giới hạn, mọi system call mở fd mới đều thất bại với lỗi <code>EMFILE</code> (“too many open files”). Lúc đó server không nhận được kết nối mới, không mở được file, không kết nối được database, dù CPU và RAM còn dư.</p>
+      <aside class="callout" data-kind="practice">
+        <p><b>Kiểm tra giới hạn thực tế của chính process, không phải của shell.</b> Lệnh <code>ulimit -n</code> trong terminal cho biết giới hạn của shell của bạn. Service chạy bởi systemd nhận giới hạn từ cấu hình của systemd (<code>LimitNOFILE</code>). Process trong container nhận giới hạn từ cấu hình của container runtime. Một số runtime còn tự điều chỉnh giới hạn khi khởi động.
+          Con số đúng duy nhất nằm ở <code>/proc/&lt;pid&gt;/limits</code>. Giới hạn có hai mức: <em>mềm</em> (soft, đang áp dụng) và <em>cứng</em> (hard, mức trần mà process được tự nâng giới hạn mềm lên).</p>
+      </aside>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Gặp EMFILE thì tăng giới hạn là xong.” <b>Thực tế:</b> giới hạn fd mặc định thấp vì lý do lịch sử, và nâng nó lên mức phù hợp với server là đúng. Nhưng nếu số fd <em>tăng mãi theo thời gian</em> mà không giảm khi tải giảm, đó là rò rỉ: file mở mà không đóng, kết nối không được trả. Tăng giới hạn chỉ làm sự cố xảy ra muộn hơn.
+          <b>Hệ quả nếu hiểu sai:</b> sự cố quay lại mỗi vài ngày, đúng lúc lưu lượng cao nhất (Ví dụ 3).</p>
+      </aside>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 I/O blocking, non-blocking và epoll</h3>
+      <p>Khi một thread gọi <code>read</code> trên socket chưa có dữ liệu, có hai cách kernel có thể phản ứng:</p>
+      <dl class="concept-grid">
+        <dt>I/O blocking (mặc định)</dt>
+        <dd>Thread bị dừng cho tới khi có dữ liệu. Đơn giản, nhưng mỗi kết nối đang chờ chiếm một thread. Phục vụ 10.000 kết nối chủ yếu là đang chờ thì cần 10.000 thread, mỗi thread có stack riêng và đều cần được lập lịch. Đây là mô hình thread-per-connection.</dd>
+        <dt>I/O non-blocking</dt>
+        <dd>Fd được đặt ở chế độ non-blocking. <code>read</code> trả về ngay với lỗi <code>EAGAIN</code> nếu chưa có dữ liệu. Thread không bị dừng, nhưng cần biết <em>khi nào</em> thử lại mà không phải hỏi liên tục.</dd>
+      </dl>
+      <aside class="callout" data-kind="term" data-term="I/O Multiplexing (epoll)" data-vi="Ghép kênh I/O">
+        <p><strong>Ghép kênh I/O (I/O Multiplexing)</strong> — cơ chế để một thread theo dõi nhiều fd cùng lúc, và được kernel báo khi fd nào <em>sẵn sàng</em> để đọc hoặc ghi mà không bị chặn. Trên Linux là <code>epoll</code>, trên BSD và macOS là <code>kqueue</code>. Windows dùng mô hình khác là IOCP, báo khi thao tác đã <em>hoàn tất</em> thay vì khi sẵn sàng. Các cơ chế cũ hơn là <code>select</code>, <code>poll</code>, kém hiệu quả khi số fd lớn.</p>
+      </aside>
+      <p>Event loop của Node.js, qua libuv, về bản chất là một vòng lặp:</p>
+      <ol>
+        <li>Gọi <code>epoll_wait</code> để chờ cho tới khi có fd sẵn sàng hoặc tới hạn của một timer.</li>
+        <li>Với mỗi fd sẵn sàng, đọc hoặc ghi dữ liệu, rồi gọi callback JavaScript tương ứng.</li>
+        <li>Quay lại bước 1.</li>
+      </ol>
+      <p>Đó là những dòng <code>epoll_wait</code> trong output của strace ở mục 3.1. Một thread phục vụ được hàng nghìn kết nối, vì phần lớn thời gian các kết nối đều đang chờ mạng. Chương 1.10 sẽ đi vào các pha của event loop và hệ quả với code JavaScript.</p>
+      <h4>Không phải thứ gì cũng non-blocking được</h4>
+      <aside class="callout" data-kind="foundation">
+        <p><code>epoll</code> không dùng được với file thường trên đĩa. Với kernel, file thường luôn “sẵn sàng”, nhưng việc đọc vẫn có thể phải chờ đĩa. Vì vậy libuv xử lý một số loại việc bằng <b>thread pool</b>: các thread trong pool thực hiện thao tác blocking, rồi báo kết quả về event loop. Loại việc đi qua thread pool gồm:</p>
+        <ul>
+          <li>Hầu hết thao tác của module <code>fs</code>.</li>
+          <li><code>dns.lookup</code>: dùng hàm phân giải của hệ điều hành, là hàm blocking. Mọi kết nối HTTP ra ngoài theo tên miền mặc định đều qua đây.</li>
+          <li>Một số hàm của <code>crypto</code> như <code>pbkdf2</code>, <code>scrypt</code>.</li>
+          <li>Nén bất đồng bộ của <code>zlib</code>.</li>
+          <li>Nhiều addon gốc, ví dụ thư viện băm mật khẩu Argon2.</li>
+        </ul>
+        <p>Thread pool mặc định chỉ có 4 thread, dùng chung cho tất cả các loại việc này.</p>
+      </aside>
+      <p>Hệ quả thực tế với EAP: khi 4 thread đều đang bận đọc file lớn hoặc băm mật khẩu, một lời gọi tới nhà cung cấp LLM cũng phải chờ, vì bước phân giải tên miền của nó xếp hàng sau. Triệu chứng trông như “mạng chậm” hoặc “DNS chậm”, trong khi nguyên nhân nằm trong chính process (Câu 7).</p>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 Signal, mã thoát và OOM killer</h3>
+      <aside class="callout" data-kind="term" data-term="Signal" data-vi="Tín hiệu">
+        <p><strong>Tín hiệu (Signal)</strong> — một thông báo bất đồng bộ mà kernel gửi tới process, do kernel tự phát (lỗi truy cập bộ nhớ, hết bộ nhớ) hoặc do process khác yêu cầu (lệnh <code>kill</code>, systemd, Docker). Process có thể đăng ký hàm xử lý cho hầu hết tín hiệu. Hai ngoại lệ là SIGKILL và SIGSTOP: không bắt được, không bỏ qua được.</p>
+      </aside>
+      <table>
+        <thead><tr><th style="width:14%">Tín hiệu</th><th>Ý nghĩa thông thường</th><th style="width:18%">Bắt được?</th><th style="width:14%">Mã thoát nếu chết vì nó</th></tr></thead>
+        <tbody>
+          <tr><td>SIGTERM (15)</td><td>“Hãy kết thúc”: yêu cầu lịch sự từ systemd, Docker, Kubernetes khi dừng service</td><td>Có</td><td>143</td></tr>
+          <tr><td>SIGINT (2)</td><td>Ctrl+C trong terminal</td><td>Có</td><td>130</td></tr>
+          <tr><td>SIGKILL (9)</td><td>Dừng ngay lập tức, do người vận hành, do hết thời gian chờ tắt, hoặc do OOM killer</td><td>Không</td><td>137</td></tr>
+          <tr><td>SIGABRT (6)</td><td>Process tự hủy, ví dụ V8 khi heap hết bộ nhớ</td><td>Có, nhưng hiếm khi nên</td><td>134</td></tr>
+          <tr><td>SIGHUP (1)</td><td>Theo quy ước của nhiều daemon: đọc lại cấu hình (Nginx dùng như vậy)</td><td>Có</td><td>129</td></tr>
+        </tbody>
+      </table>
+      <p>Theo quy ước của shell, process chết vì tín hiệu số <i>n</i> có mã thoát 128 + <i>n</i>. Đọc mã thoát là bước đầu tiên khi một process biến mất. 137 nghĩa là bị SIGKILL. Câu hỏi tiếp theo là ai gửi: con người, systemd sau khi hết thời gian chờ, hay OOM killer. 143 nghĩa là chết vì SIGTERM mà không xử lý nó.
+        Node.js có hàm xử lý mặc định cho SIGTERM và SIGINT: thoát ngay với mã 128 + số tín hiệu. Khi bạn đăng ký hàm xử lý riêng, hành vi mặc định này bị bỏ.</p>
+      <h4>OOM killer</h4>
+      <aside class="callout" data-kind="term" data-term="OOM Killer" data-vi="Cơ chế dừng process khi hết bộ nhớ">
+        <p><strong>OOM killer (Out-Of-Memory killer)</strong> — cơ chế của Linux, khi hệ thống (hoặc một cgroup, Chương 1.11) hết bộ nhớ và không thu hồi được, chọn một process để dừng bằng SIGKILL nhằm giải phóng bộ nhớ. Process bị chọn chủ yếu dựa trên lượng bộ nhớ nó dùng, điều chỉnh được bằng <code>oom_score_adj</code> (từ −1000 đến 1000). Mỗi lần kill được ghi vào log của kernel (<code>dmesg</code>).</p>
+      </aside>
+      <p>Hai cách chết vì bộ nhớ của một process Node.js trông rất khác nhau:</p>
+      <table>
+        <thead><tr><th style="width:20%"></th><th>V8 hết heap</th><th>Kernel OOM killer</th></tr></thead>
+        <tbody>
+          <tr><td>Nguyên nhân</td><td>Đối tượng JavaScript vượt giới hạn heap của V8</td><td>Toàn hệ thống hoặc cgroup hết RAM; thường do Buffer, hoặc do process khác</td></tr>
+          <tr><td>Dấu vết</td><td>stderr của process: “FATAL ERROR: ... JavaScript heap out of memory”, kèm thông tin GC</td><td>Không có gì trong log của process. <code>dmesg</code>: “Out of memory: Killed process ... (node)”</td></tr>
+          <tr><td>Tín hiệu, mã thoát</td><td>SIGABRT, 134</td><td>SIGKILL, 137</td></tr>
+          <tr><td>Nạn nhân</td><td>Luôn là chính process đó</td><td>Process được chấm điểm cao nhất. Có thể là PostgreSQL, dù nguyên nhân là Node.js</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="context">
+        <p>Dòng cuối của bảng là lý do OOM killer nguy hiểm trên máy chủ dùng chung. Nếu nó chọn một process backend của PostgreSQL, PostgreSQL sẽ dừng mọi kết nối khác và khởi động lại để bảo vệ tính toàn vẹn, nên mọi người dùng đều bị ảnh hưởng. Tài liệu của PostgreSQL có hẳn một mục về chủ đề này, với hai hướng: cấu hình kernel không cho overcommit quá mức, hoặc hạ điểm OOM của process chính của PostgreSQL.
+          Hướng tốt hơn ở tầng kiến trúc là đặt <b>giới hạn bộ nhớ cho từng service</b> (mục 3.7), để service gây ra vấn đề chịu hậu quả của chính nó.</p>
+      </aside>
+    </div>
+
+    <!-- 3.7 -->
+    <div class="concept">
+      <h3>3.7 Graceful shutdown và giới hạn tài nguyên</h3>
+      <aside class="callout" data-kind="term" data-term="Graceful Shutdown" data-vi="Tắt có trật tự">
+        <p><strong>Tắt có trật tự (Graceful Shutdown)</strong> — quy trình một server thực hiện khi được yêu cầu dừng (thường bằng SIGTERM):</p>
+        <ol>
+          <li>Ngừng nhận việc mới.</li>
+          <li>Hoàn tất hoặc kết thúc có kiểm soát những việc đang làm.</li>
+          <li>Giải phóng tài nguyên: đóng pool database, xả log.</li>
+          <li>Thoát với mã 0.</li>
+        </ol>
+        <p>Tất cả trong một khoảng thời gian có giới hạn. Ngược lại là bị dừng đột ngột, khi mọi request đang chạy bị cắt ngang ở một điểm bất kỳ.</p>
+      </aside>
+      <p>Mỗi lần deploy là một lần process cũ bị dừng (Chương 1.3). Không có graceful shutdown, mỗi lần deploy cắt ngang mọi upload, mọi câu trả lời đang stream, và có thể cả những thao tác ghi dở dang (Ví dụ 2).</p>
+      <pre><code>// api/src/server.ts
+const server = app.listen(3000, "127.0.0.1");
+let shuttingDown = false;
+
+process.on("SIGTERM", () =&gt; {
+  if (shuttingDown) return;
+  shuttingDown = true;                                   // /health trả 503 từ đây (Chương 4.7)
+  logger.info("SIGTERM received, draining");
+
+  server.close(async () =&gt; {                             // gọi khi mọi kết nối đã đóng
+    await pool.end();                                    // đóng pool PostgreSQL (Chương 1.8)
+    logger.info("shutdown complete");
+    process.exit(0);
+  });
+  server.closeIdleConnections();                         // đóng kết nối keep-alive đang rảnh
+  activeStreams.endAll({ event: "error", code: "server_restarting" }, 20_000); // SSE: báo và kết thúc trước hạn
+
+  setTimeout(() =&gt; {                                     // hạn chót của chính ứng dụng
+    logger.error({ open: activeStreams.size }, "shutdown deadline exceeded, forcing exit");
+    process.exit(1);
+  }, 25_000).unref();
+});</code></pre>
+      <p>Những điểm cần chú ý:</p>
+      <ul>
+        <li><b><code>server.close()</code> chỉ ngừng nhận kết nối mới.</b> Nó chờ các kết nối hiện có tự kết thúc. Một luồng SSE kéo dài hai phút (Chương 1.6), hay một kết nối keep-alive đang rảnh, sẽ giữ server không bao giờ đóng xong. Vì vậy cần chủ động đóng kết nối rảnh, và kết thúc các stream bằng một sự kiện rõ ràng để client biết mà hỏi lại.</li>
+        <li><b>Hạn chót của ứng dụng phải ngắn hơn hạn chót của trình quản lý process.</b> systemd chờ <code>TimeoutStopSec</code> (mặc định 90 giây) rồi gửi SIGKILL. <code>docker stop</code> mặc định chờ 10 giây. Kubernetes mặc định chờ 30 giây. Nếu ứng dụng chưa tự thoát, nó sẽ bị giết giữa chừng, và mọi bước dọn dẹp sau đó không chạy.</li>
+        <li><b>Graceful shutdown không phải zero-downtime.</b> Với một instance duy nhất, trong lúc process cũ tắt và process mới khởi động, Nginx không có upstream nào để chuyển request tới, nên vẫn có vài giây lỗi 502. Muốn không gián đoạn, cần ít nhất hai instance và một cơ chế chuyển lưu lượng (Chương 1.11, 4.7).</li>
+      </ul>
+      <aside class="callout" data-kind="principle">
+        <p><b>Mọi process có thể bị dừng bất kỳ lúc nào, nên thiết kế để việc bị dừng là bình thường.</b> Graceful shutdown làm giảm số lần bị dừng đột ngột, nhưng không loại bỏ được: OOM killer, mất điện, kernel panic, hay SIGKILL sau khi hết thời gian chờ đều không cho cơ hội dọn dẹp. Vì vậy:</p>
+        <ul>
+          <li>Thao tác ghi phải là transaction, để không bao giờ dở dang (Chương 1.8, 2.8).</li>
+          <li>Client phải gửi lại được một cách an toàn nhờ idempotency (Chương 1.7).</li>
+          <li>Trạng thái phải nằm ngoài process (Chương 1.3).</li>
+          <li>Việc dài nên ghi lại tiến độ để tiếp tục được (Chương 4.13).</li>
+        </ul>
+        <p><b>Ngoại lệ:</b> không có. Đây là giả định nền cho mọi hệ thống chạy lâu dài.</p>
+      </aside>
+      <h4>Giới hạn tài nguyên</h4>
+      <p>Hệ điều hành cung cấp hai lớp giới hạn:</p>
+      <ul>
+        <li><b>rlimit</b> theo từng process: số fd mở tối đa, kích thước file tối đa, số process con. Xem bằng <code>ulimit</code> hoặc <code>/proc/&lt;pid&gt;/limits</code>.</li>
+        <li><b>cgroups</b> theo nhóm process: bộ nhớ tối đa, tỉ lệ CPU, băng thông I/O. systemd đặt mỗi service vào một cgroup riêng, và cho phép cấu hình giới hạn trực tiếp trong file unit (<code>MemoryMax=</code>, <code>CPUQuota=</code>). Container cũng dựa trên cgroups (Chương 1.11).</li>
+      </ul>
+      <pre><code># /etc/systemd/system/eap-api.service (trích)
+# Lưu ý: systemd chỉ nhận chú thích trên dòng riêng, không nhận chú thích cuối dòng.
+[Service]
+User=eap
+Environment=NODE_OPTIONS=--max-old-space-size=1024
+ExecStart=/usr/bin/node /opt/eap/api/dist/server.js
+Restart=on-failure
+# Ứng dụng tự thoát sau tối đa 25 giây; systemd chờ 30 giây rồi mới SIGKILL
+TimeoutStopSec=30
+# Vượt mức này thì chỉ eap-api bị kill, không phải PostgreSQL
+MemoryMax=1536M
+LimitNOFILE=65536</code></pre>
+      <aside class="callout" data-kind="principle">
+        <p><b>Giới hạn tài nguyên biến một sự cố toàn máy thành sự cố của một service.</b> Không có giới hạn, process tham lam nhất quyết định ai chết. Có giới hạn, service vượt ngân sách của mình là service bị dừng, và có thể được khởi động lại. Giới hạn cũng làm lỗi xảy ra sớm và dễ đoán, thay vì muộn và ngẫu nhiên.
+          <br><b>Ngoại lệ:</b> giới hạn đặt quá chặt so với nhu cầu thật làm service chết liên tục dưới tải bình thường. Ngân sách phải dựa trên số đo thực tế (Ví dụ 1), và có giám sát mức dùng so với giới hạn.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 User space, kernel và system call</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  NG["Nginx"] --> SC
+  ND["Node.js API<br/>Express · service · pg"] --> SC
+  PG["PostgreSQL<br/>một process mỗi kết nối"] --> SC
+  SC["System call · ranh giới user space / kernel<br/>accept4 · read · writev · openat · epoll_wait · mmap · kill"]
+  SC --> NET["Ngăn xếp mạng<br/>TCP/IP, socket"]
+  SC --> VFS["Hệ thống file<br/>page cache"]
+  SC --> SCH["Bộ lập lịch"]
+  SC --> MEM["Quản lý bộ nhớ<br/>OOM killer"]
+  NET --> HW
+  VFS --> HW
+  SCH --> HW
+  MEM --> HW
+  HW["Phần cứng<br/>CPU · RAM · đĩa · card mạng"]
+  classDef gate fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  classDef kernel fill:#e8eefc,stroke:#3559b7,color:#1d2026
+  class SC gate
+  class NET,VFS,SCH,MEM kernel
+      </pre>
+      <figcaption>Ba process của EAP (hàng trên) cô lập với nhau trong user space. Mọi tương tác với phần cứng, và với nhau, đều đi qua cửa system call để vào các phân hệ của kernel (hàng màu xanh).</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Nginx nói chuyện với Node.js, Node.js nói chuyện với PostgreSQL, nhưng không trực tiếp: mỗi byte đi từ process này sang process kia đều qua ngăn xếp mạng của kernel, kể cả qua loopback (Chương 1.5). Đó là cái giá của sự cô lập, và cũng là lý do kernel nhìn thấy, đếm được và giới hạn được mọi thứ.
+      Các khối trong kernel tương ứng với các mục của chương: socket (3.4, 3.5), bộ lập lịch (3.3), quản lý bộ nhớ và OOM killer (3.2, 3.6).</p>
+
+    <h3>4.2 Giải phẫu một process Node.js</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  P["Process node · PID 2143<br/>một không gian địa chỉ · một bảng file descriptor"]
+  P --> MT["Thread chính<br/>event loop · JavaScript của bạn"]
+  P --> TP["Thread pool libuv · mặc định 4<br/>fs · dns.lookup · crypto · zlib · addon"]
+  P --> V8["Thread của V8<br/>GC · biên dịch"]
+  MT -- "đối tượng JS" --> H["Heap V8<br/>có giới hạn heap_size_limit"]
+  MT -- "Buffer" --> EX["Bộ nhớ ngoài heap<br/>không bị giới hạn heap chặn"]
+  TP --> EX
+  MT --> FD["Bảng file descriptor<br/>socket, file đang mở<br/>chung giới hạn LimitNOFILE"]
+  TP --> FD
+  classDef risk fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  class TP,EX risk
+      </pre>
+      <figcaption>“Đơn luồng” chỉ đúng với code JavaScript. Process có nhiều thread, dùng chung bộ nhớ và bảng fd. Hai thành phần tô màu cảnh báo là hai điểm nghẽn ẩn được bàn trong chương.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Sơ đồ chỉ ra hai điểm nghẽn tiềm ẩn ngoài event loop. Thứ nhất, thread pool chỉ có bốn chỗ, dùng chung cho đọc file, phân giải tên miền, băm mật khẩu và nén. Thứ hai, vùng ngoài heap không bị giới hạn heap của V8 kiểm soát, nên upload giữ trong bộ nhớ có thể đẩy RSS vượt xa giới hạn heap mà V8 không hề phản ứng. Cả hai đều xuất hiện trong các ví dụ của chương.</p>
+
+    <h3>4.3 Event loop, epoll và thread pool</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  participant JS as Thread chính
+  participant K as Kernel, epoll
+  participant TP as Thread pool
+  JS->>K: đăng ký socket của Nginx và PostgreSQL vào epoll
+  JS->>TP: fs.readFile tài liệu 50 MB
+  JS->>K: epoll_wait, ngủ cho tới khi có việc
+  K-->>JS: socket từ Nginx có dữ liệu
+  Note over JS: chạy callback, xử lý request khác
+  JS->>K: epoll_wait
+  TP->>K: read blocking trên file thường
+  K-->>TP: dữ liệu file
+  TP-->>JS: báo hoàn tất qua cơ chế đánh thức của libuv
+  Note over JS: chạy callback của readFile
+      </pre>
+      <figcaption>Socket được theo dõi trực tiếp bằng epoll. File thường thì không theo dõi được như vậy, nên được một thread trong pool đọc theo kiểu blocking thay cho thread chính.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Thread chính không bao giờ tự chờ một thao tác I/O. Nó chỉ ngủ trong <code>epoll_wait</code> khi không còn việc gì, và thức dậy khi có fd sẵn sàng hoặc khi thread pool báo xong. Chừng nào code JavaScript không tự làm việc nặng CPU, một thread phục vụ được rất nhiều kết nối. Khi code JavaScript làm việc nặng, như phân tích một PDF 300 trang ngay trên thread chính, mọi thứ khác phải chờ. Đó là chủ đề của Chương 1.10.</p>
+
+    <h3>4.4 Graceful shutdown khi deploy</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  participant SD as systemd
+  participant A as Process API cũ
+  participant C as Client đang kết nối
+  participant DB as Pool PostgreSQL
+  SD->>A: SIGTERM
+  Note over A: shuttingDown, /health trả 503
+  A->>A: server.close, ngừng nhận kết nối mới
+  A->>C: đóng kết nối keep-alive đang rảnh
+  A->>C: SSE: event error server_restarting, rồi kết thúc
+  C-->>A: các request ngắn còn lại hoàn tất
+  A->>DB: pool.end
+  A->>SD: exit 0, trong khoảng 25 giây
+  Note over SD,A: nếu quá TimeoutStopSec 30 giây thì SIGKILL
+      </pre>
+      <figcaption>Ba lớp hạn chót lồng nhau: stream được kết thúc trước 20 giây, ứng dụng tự thoát trước 25 giây, systemd dùng biện pháp cưỡng chế ở 30 giây.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Thứ tự các bước có lý do. Ngừng nhận việc mới trước, để việc đang chờ không tăng thêm. Kết thúc các kết nối dài một cách chủ động, vì chúng sẽ không tự kết thúc. Đóng pool sau cùng, vì request đang chạy còn cần nó. Mỗi bước có hạn chót ngắn hơn bước bao ngoài, nên ứng dụng luôn kịp tự thoát với mã 0, và log ghi được lý do nếu phải ép thoát.</p>
+
+    <h3>4.5 Bộ nhớ của máy chủ khi năm người cùng tải lên</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  RAM["RAM 4 GB của máy chủ"]
+  RAM --> OS["Hệ điều hành, Nginx<br/>khoảng 0,3 GB"]
+  RAM --> PG["PostgreSQL<br/>shared_buffers 1 GB + các backend<br/>khoảng 1,3 GB"]
+  RAM --> N["Node.js API, trước khi sửa<br/>nền 0,2 GB + mỗi upload khoảng 0,5 GB"]
+  N --> U5["5 upload đồng thời<br/>0,2 + 5 × 0,5 = 2,7 GB"]
+  U5 --> OOM["Tổng vượt 4 GB<br/>OOM killer chọn node"]
+  classDef bad fill:#fde8e8,stroke:#b42318,color:#1d2026
+  class OOM bad
+      </pre>
+      <figcaption>Ngân sách bộ nhớ trước khi sửa (số liệu minh họa, cần đo trên hệ thống thật). Không process nào có giới hạn, nên bộ nhớ của Node.js tăng theo số upload đồng thời cho tới khi cả máy hết RAM.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Lỗi thiết kế không nằm ở một con số cụ thể, mà ở chỗ bộ nhớ của process API <b>tỉ lệ với số upload đồng thời mà không có trần</b>. Với 2 upload thì vừa đủ, với 5 thì không. Không ai kiểm soát được số người bấm “tải lên” cùng lúc, nên trần phải nằm trong thiết kế: giới hạn số việc xử lý tài liệu chạy đồng thời, xử lý theo luồng thay vì nạp toàn bộ, và giới hạn bộ nhớ của service (Ví dụ 1).</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — EAP bị kill khi tải file lớn: phân tích ở góc process và bộ nhớ</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> Sự cố ở phần mở đầu chương. Máy chủ 2 vCPU, 4 GB RAM, chạy Nginx, Node.js API và PostgreSQL. API trên staging nhận file bằng <code>memoryStorage</code>, rồi trích văn bản, chia đoạn, tạo embedding và lưu, tất cả trong request (Chương 1.1). Năm upload 40–50 MB trong một phút làm process API bị kill, kéo theo các luồng chat đang chạy.</p>
+    </aside>
+    <p><b>Bước 1 — Xác định ai đã dừng process.</b> <code>journalctl</code> cho thấy <code>status=9/KILL</code>, tức mã thoát 137, không phải lỗi của ứng dụng. <code>dmesg</code> có dòng “Out of memory: Killed process 2143 (node)”, với <code>anon-rss</code> khoảng 2,6 GB. Kết luận: kernel OOM killer, do toàn máy hết bộ nhớ. Không phải V8 hết heap, vì khi đó stderr sẽ có “JavaScript heap out of memory” và mã thoát là 134.</p>
+    <p><b>Bước 2 — Đo bộ nhớ theo từng giai đoạn của một upload.</b> Trên staging, đội ghi <code>process.memoryUsage()</code> ở đầu và cuối mỗi bước, với một file 50 MB:</p>
+    <table>
+      <thead><tr><th>Thời điểm</th><th>rss</th><th>heapUsed</th><th>external + arrayBuffers</th></tr></thead>
+      <tbody>
+        <tr><td>Rảnh</td><td>190 MB</td><td>70 MB</td><td>5 MB</td></tr>
+        <tr><td>Sau khi multer nhận xong file</td><td>250 MB</td><td>72 MB</td><td>58 MB</td></tr>
+        <tr><td>Trong lúc thư viện phân tích PDF</td><td>690 MB</td><td>410 MB</td><td>110 MB</td></tr>
+        <tr><td>Sau khi chia đoạn và có embedding</td><td>540 MB</td><td>290 MB</td><td>60 MB</td></tr>
+        <tr><td>Sau khi lưu, chờ GC</td><td>420 MB</td><td>95 MB</td><td>8 MB</td></tr>
+      </tbody>
+    </table>
+    <p>(Số liệu minh họa; mức tăng thật phụ thuộc thư viện phân tích PDF và nội dung file.) Đỉnh của một upload khoảng 0,5 GB trên mức nền. Năm upload đồng thời cần khoảng 2,7 GB. Cộng với PostgreSQL và hệ điều hành, tổng vượt 4 GB.</p>
+    <p>Hai quan sát quan trọng:</p>
+    <ul>
+      <li>Phần lớn đỉnh nằm ở bước phân tích PDF, không phải ở việc giữ file. Vì vậy chỉ đổi sang <code>diskStorage</code> như Chương 1.8 là cần nhưng chưa đủ.</li>
+      <li>RSS không giảm về mức rảnh ngay sau khi xong việc: V8 và bộ cấp phát giữ lại bộ nhớ đã xin để dùng lại. Vì vậy phải đo đỉnh, không đo mức cuối.</li>
+    </ul>
+    <p><b>Bước 3 — Vì sao V8 không chặn trước?</b> Trên máy này, <code>v8.getHeapStatistics().heap_size_limit</code> đọc được khoảng 2,1 GB (số minh họa; giá trị thật phụ thuộc phiên bản Node.js và RAM). <code>heapUsed</code> của 5 upload cộng lại khoảng 1,8 GB, vẫn dưới giới hạn. Phần ngoài heap còn không bị tính vào giới hạn đó. Vì vậy kernel hết RAM trước khi V8 phản ứng.</p>
+    <p><b>Bước 4 — Thiết kế lại, theo nhiều lớp.</b></p>
+    <ol>
+      <li><b>Nhận file thẳng xuống đĩa</b> (<code>diskStorage</code>), không giữ trong RAM.</li>
+      <li><b>Giới hạn số việc xử lý tài liệu đồng thời</b> trong mỗi process, ví dụ tối đa 2, bằng một semaphore. Upload thứ 3 trở đi chờ trong hàng đợi trong bộ nhớ, có giới hạn độ dài. Vượt quá thì trả <code>503</code> kèm <code>Retry-After</code>. Đây là giải pháp tạm. Hàng đợi bền vững và worker riêng là chủ đề của Chương 4.13.</li>
+      <li><b>Giới hạn bộ nhớ cho service</b>: <code>MemoryMax=1536M</code> trong systemd và <code>--max-old-space-size=1024</code>. Nếu vẫn vượt, chỉ API bị dừng và được khởi động lại, PostgreSQL không bị chọn làm nạn nhân.</li>
+      <li><b>Giám sát</b> RSS của từng service so với giới hạn, cảnh báo ở 80%.</li>
+    </ol>
+    <p>Sau khi áp dụng, ngân sách bộ nhớ dự kiến của API là 0,2 GB nền + 2 × 0,5 GB = 1,2 GB, nằm trong giới hạn 1,5 GB. Thử lại với 10 upload đồng thời: 2 xử lý, 8 xếp hàng, không process nào bị kill. Thời gian chờ của upload thứ 10 dài hơn, và đó là cái giá được chấp nhận có chủ đích.</p>
+    <p><b>Kết quả và bài học.</b> Không có dòng code nào “sai” theo nghĩa thông thường: mọi hàm đều trả kết quả đúng. Lỗi nằm ở thuộc tính tài nguyên của thiết kế: bộ nhớ tăng tuyến tính theo tải mà không có trần. Đây là loại lỗi chỉ thấy được khi nhìn hệ thống ở mức process và hệ điều hành.
+      Đội ghi một ADR: “Mọi thao tác có chi phí tài nguyên tỉ lệ với kích thước đầu vào phải có giới hạn đồng thời và giới hạn kích thước” (Chương 7.15).</p>
+
+    <h3>Ví dụ 2 — E-commerce: deploy làm mất đơn hàng</h3>
+    <p><b>Bối cảnh.</b> Một cửa hàng trực tuyến deploy nhiều lần mỗi ngày. Mỗi lần deploy, trình quản lý process gửi SIGTERM tới process cũ. Ứng dụng không đăng ký hàm xử lý SIGTERM.</p>
+    <p><b>Sự cố.</b> Bộ phận chăm sóc khách hàng nhận vài khiếu nại mỗi tuần: khách bị trừ tiền nhưng không có đơn hàng. Đối chiếu thời điểm cho thấy chúng trùng với các lần deploy. Process cũ nhận SIGTERM, và vì không có hàm xử lý, nó thoát ngay với mã 143, giữa các bước của luồng thanh toán:</p>
+    <ol>
+      <li>Gọi cổng thanh toán, và cổng đã trừ tiền.</li>
+      <li>Process bị dừng ở đây.</li>
+      <li>Lẽ ra lưu đơn hàng.</li>
+    </ol>
+    <p><b>Sửa, theo hai lớp:</b></p>
+    <ul>
+      <li><b>Lớp 1 — giảm tần suất:</b> graceful shutdown như mục 3.7, với hạn chót đủ cho một lần thanh toán (cổng trả lời trong vài giây). Request thanh toán đang chạy được hoàn tất trước khi process thoát.</li>
+      <li><b>Lớp 2 — chịu được khi lớp 1 thất bại</b> (OOM, mất điện, SIGKILL):
+        <ul>
+          <li>Thiết kế lại theo kiểu “tạo đơn chờ thanh toán trước, rồi mới gọi cổng” (Chương 1.8, Ví dụ 2).</li>
+          <li>Gửi khóa idempotency tới cổng thanh toán.</li>
+          <li>Một job đối soát định kỳ so sánh giao dịch thành công ở cổng với đơn hàng trong hệ thống, và xử lý chênh lệch.</li>
+        </ul>
+      </li>
+    </ul>
+    <p><b>Bài học.</b> Graceful shutdown là cần thiết nhưng không bao giờ đủ. Tính đúng đắn của dữ liệu không được phụ thuộc vào việc process được tắt lịch sự.</p>
+
+    <h3>Ví dụ 3 — Hệ thống xác thực: “too many open files” lúc cao điểm</h3>
+    <p><b>Bối cảnh.</b> Một dịch vụ xác thực viết bằng Python, chạy bởi systemd, gọi tới endpoint công khai của một nhà cung cấp danh tính để lấy khóa kiểm tra chữ ký.</p>
+    <p><b>Sự cố.</b> Mỗi vài ngày, vào giờ cao điểm buổi sáng, dịch vụ bắt đầu trả lỗi cho mọi request, với log đầy <code>OSError: [Errno 24] Too many open files</code>. Khởi động lại thì hết, rồi vài ngày sau lại bị.</p>
+    <p><b>Chẩn đoán:</b></p>
+    <pre><code>$ ls /proc/$(pgrep -f auth-service)/fd | wc -l
+1021
+$ grep "open files" /proc/$(pgrep -f auth-service)/limits
+Max open files            1024                 524288               files
+$ ls -l /proc/$(pgrep -f auth-service)/fd | grep -c socket
+1009
+$ ss -tnp | grep auth-service | awk '{print $1}' | sort | uniq -c
+    994 CLOSE-WAIT
+     15 ESTAB</code></pre>
+    <p>Gần một nghìn socket ở trạng thái <code>CLOSE-WAIT</code>: phía bên kia đã đóng kết nối, nhưng process của mình chưa bao giờ gọi <code>close</code>. Đọc code cho thấy nguyên nhân: mỗi lần làm mới khóa, code tạo một HTTP client mới mà không đóng nó. Số fd tăng dần theo thời gian, và giờ cao điểm là lúc chạm ngưỡng 1024.</p>
+    <p><b>Sửa:</b></p>
+    <ul>
+      <li>Dùng một HTTP client chung cho cả process, giữ và dùng lại kết nối (Chương 1.6).</li>
+      <li>Đóng tài nguyên bằng cấu trúc bảo đảm đóng (<code>with</code> trong Python, <code>finally</code> trong JavaScript).</li>
+      <li>Cache khóa theo thời hạn mà nhà cung cấp cho phép, thay vì lấy lại liên tục.</li>
+      <li>Sau khi đã sửa rò rỉ, mới nâng <code>LimitNOFILE</code> lên mức phù hợp với số kết nối dự kiến.</li>
+      <li>Thêm chỉ số “số fd đang mở” vào giám sát. Một đường đi lên đều đặn là dấu hiệu rò rỉ rõ nhất.</li>
+    </ul>
+    <p><b>Bài học.</b> <code>CLOSE-WAIT</code> tích tụ hầu như luôn là lỗi của chính ứng dụng mình. Đây là một ví dụ về việc công cụ của hệ điều hành (<code>/proc</code>, <code>ss</code>) chỉ thẳng tới dòng code sai.</p>
+
+    <h3>Ví dụ 4 — Floor Map kiosk: màn hình đơ mỗi 5 phút</h3>
+    <p><b>Bối cảnh.</b> Ứng dụng kiosk đồng bộ dữ liệu bản đồ mỗi 5 phút (Chương 1.7). Người dùng phàn nàn: thỉnh thoảng màn hình “đứng” vài giây, chạm không phản hồi, rồi mọi thao tác chạm dồn lại thực hiện cùng lúc.</p>
+    <p><b>Phân tích.</b> Khi có bản đồ mới, ứng dụng đọc và ghi file dữ liệu khoảng 30 MB bằng hàm đọc và ghi <em>đồng bộ</em> ngay trên thread giao diện. Thẻ nhớ của kiosk chậm, nên mỗi lần mất 2–4 giây. Trong thời gian đó, thread giao diện bị chặn trong system call, không vẽ được màn hình và không xử lý được sự kiện chạm. Sự kiện chạm xếp hàng trong kernel và được xử lý dồn sau đó.</p>
+    <p>Một vấn đề thứ hai lộ ra khi xem xét: ứng dụng ghi đè trực tiếp lên file dữ liệu đang dùng. Nếu mất điện giữa lúc ghi, như sự cố ở Chương 1.6, file bị hỏng và kiosk không khởi động được.</p>
+    <p><b>Sửa:</b></p>
+    <ul>
+      <li>Mọi I/O đĩa chuyển sang thread nền hoặc API bất đồng bộ. Thread giao diện chỉ nhận kết quả.</li>
+      <li>Ghi theo kiểu “ghi file tạm, đảm bảo dữ liệu đã xuống đĩa, rồi đổi tên đè lên file cũ”. Trên hệ thống file POSIX, đổi tên trong cùng một hệ thống file là thao tác nguyên tử: sau khi mất điện, file hoặc là bản cũ hoàn chỉnh, hoặc là bản mới hoàn chỉnh.</li>
+      <li>Giữ bản trước đó để quay lui khi bản mới không đọc được.</li>
+    </ul>
+    <p><b>Bài học.</b> Một thread bị chặn trong system call thì không làm được gì khác. Nguyên lý này giống hệt việc thread chính của Node.js bị chặn (Chương 1.10), chỉ khác là triệu chứng hiện ra trên màn hình thay vì trong thời gian phản hồi.</p>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Đánh giá cách EAP v0.1 vận hành process API: <b>một process Node.js do systemd quản lý, có graceful shutdown, giới hạn bộ nhớ và fd, giới hạn số việc xử lý tài liệu đồng thời</b>.</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Sự cố bộ nhớ của API không lan sang PostgreSQL.</li>
+          <li>Process chết thì được khởi động lại tự động; log của systemd ghi lại nguyên nhân.</li>
+          <li>Deploy không cắt ngang request ngắn; stream được kết thúc có thông báo.</li>
+          <li>Bộ nhớ có trần theo thiết kế, không theo may rủi.</li>
+          <li>Công cụ chẩn đoán có sẵn trên mọi máy Linux: <code>/proc</code>, <code>journalctl</code>, <code>dmesg</code>, <code>ss</code>, <code>strace</code>.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Một instance: mỗi lần deploy vẫn có vài giây không phục vụ.</li>
+          <li>Hàng đợi upload nằm trong bộ nhớ, mất khi process khởi động lại.</li>
+          <li>Ngân sách bộ nhớ phải đo và cập nhật khi thư viện hoặc dữ liệu thay đổi.</li>
+          <li>Giới hạn đặt sai thì service chết dưới tải bình thường.</li>
+          <li>Cấu hình nằm trên máy chủ (file unit), dễ lệch giữa các môi trường nếu không quản lý như code (Chương 1.11, 1.12).</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>Không giải quyết việc phân tích PDF chặn event loop (Chương 1.10), và không thay thế hàng đợi bền vững (Chương 4.13).</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Thấp: vài dòng cấu hình và một hàm xử lý SIGTERM.</td></tr>
+        <tr><td>Độ phức tạp</td><td>Thấp về cấu hình; trung bình về hiểu biết cần có để đặt giới hạn đúng.</td></tr>
+        <tr><td>Khả năng mở rộng quy mô</td><td>Chuẩn bị cho nhiều instance: graceful shutdown và health check là điều kiện để load balancer chuyển lưu lượng an toàn (Chương 4.7).</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Tốt nếu cấu hình được đưa vào repository và được review như code.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 Có đặt giới hạn bộ nhớ cứng cho service hay không</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Không giới hạn</th><th>Giới hạn cứng (<code>MemoryMax</code>, cgroup)</th></tr></thead>
+      <tbody>
+        <tr><td>Khi một service dùng quá nhiều</td><td>OOM killer toàn máy chọn nạn nhân, có thể là service vô tội</td><td>Chỉ service vượt ngân sách bị dừng</td></tr>
+        <tr><td>Tận dụng RAM lúc nhàn rỗi</td><td>Tốt</td><td>Bị giới hạn bởi ngân sách</td></tr>
+        <tr><td>Dự đoán được</td><td>Thấp</td><td>Cao</td></tr>
+        <tr><td>Rủi ro</td><td>Sự cố lan rộng</td><td>Đặt quá chặt thì chết dưới tải bình thường</td></tr>
+        <tr><td>Phù hợp khi</td><td>Máy chỉ chạy một service</td><td>Nhiều service dùng chung máy, như EAP v0.1</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.2 Thời gian chờ khi tắt</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Ngắn (vài giây)</th><th>Dài (vài phút)</th></tr></thead>
+      <tbody>
+        <tr><td>Tốc độ deploy và rollback</td><td>Nhanh</td><td>Chậm: mỗi lần dừng có thể mất vài phút</td></tr>
+        <tr><td>Việc đang chạy bị cắt</td><td>Nhiều hơn</td><td>Ít hơn</td></tr>
+        <tr><td>Phù hợp khi</td><td>Request ngắn; client gửi lại an toàn</td><td>Việc dài không tiếp tục được, như upload lớn đồng bộ</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="opinion">
+      <p>Nếu cần thời gian chờ tắt dài, thường đó là dấu hiệu việc dài đang nằm sai chỗ. Upload đồng bộ 300 giây (Chương 1.5) buộc phải chọn giữa deploy chậm và cắt ngang upload. Chuyển xử lý tài liệu sang job nền có ghi tiến độ (Chương 4.13) làm cho bài toán biến mất: request chỉ còn nhận file, và job bị dừng thì chạy lại được. EAP v0.1 chọn 25 giây, chấp nhận rằng upload đang xử lý lúc deploy sẽ thất bại và người dùng phải tải lại, vì deploy được lên lịch ngoài giờ cao điểm.</p>
+    </aside>
+
+    <h3>7.3 Process hay thread để chạy việc song song</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Nhiều process</th><th>Nhiều thread</th></tr></thead>
+      <tbody>
+        <tr><td>Cô lập lỗi và bộ nhớ</td><td>Cao</td><td>Thấp</td></tr>
+        <tr><td>Chia sẻ dữ liệu</td><td>Qua kênh tường minh, có chi phí sao chép</td><td>Trực tiếp, cần đồng bộ</td></tr>
+        <tr><td>Bộ nhớ tổng</td><td>Lớn hơn: mỗi process một bản runtime</td><td>Nhỏ hơn</td></tr>
+        <tr><td>Ví dụ</td><td>PostgreSQL mỗi kết nối một process; nhiều instance Node.js</td><td>Thread pool của libuv; worker threads (Chương 1.10)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: Tìm lỗi trong log ứng dụng khi process bị SIGKILL</h3>
+    <p><b>Biểu hiện:</b> process biến mất, đội đọc log ứng dụng mãi không thấy gì. <b>Vì sao sai:</b> SIGKILL không cho process ghi gì. <b>Hậu quả:</b> mất nhiều giờ, kết luận sai là lỗi ngẫu nhiên. <b>Cách tránh:</b> đọc mã thoát trước (<code>journalctl</code>, <code>docker inspect</code>); với 137, xem <code>dmesg</code> và log của trình quản lý process.</p>
+
+    <h3>Sai lầm 2: Xử lý dữ liệu lớn hoàn toàn trong bộ nhớ, không có trần đồng thời</h3>
+    <p><b>Biểu hiện:</b> nạp cả file vào Buffer; số việc xử lý đồng thời tùy theo số người dùng. <b>Vì sao sai:</b> bộ nhớ tỉ lệ với tải mà không có giới hạn. <b>Hậu quả:</b> OOM đúng lúc đông người dùng nhất. <b>Cách tránh:</b> xử lý theo luồng; semaphore giới hạn đồng thời; giới hạn kích thước đầu vào; đo đỉnh bộ nhớ của mỗi việc.</p>
+
+    <h3>Sai lầm 3: Không xử lý SIGTERM</h3>
+    <p><b>Biểu hiện:</b> deploy làm request lỗi; dữ liệu dở dang sau deploy. <b>Vì sao sai:</b> hàm xử lý mặc định thoát ngay. <b>Hậu quả:</b> mỗi lần deploy là một sự cố nhỏ (Ví dụ 2). <b>Cách tránh:</b> graceful shutdown với hạn chót ngắn hơn của trình quản lý process; kết thúc chủ động các kết nối dài.</p>
+
+    <h3>Sai lầm 4: Graceful shutdown không có hạn chót</h3>
+    <p><b>Biểu hiện:</b> <code>server.close()</code> rồi chờ mãi vì còn kết nối SSE và keep-alive. <b>Vì sao sai:</b> kết nối dài không tự kết thúc. <b>Hậu quả:</b> bị SIGKILL sau thời gian chờ, mất toàn bộ bước dọn dẹp, deploy chậm. <b>Cách tránh:</b> đóng kết nối rảnh, kết thúc stream có thông báo, đặt hạn chót cứng trong ứng dụng.</p>
+
+    <h3>Sai lầm 5: Nâng giới hạn để che rò rỉ</h3>
+    <p><b>Biểu hiện:</b> EMFILE thì nâng <code>LimitNOFILE</code>; OOM thì thêm RAM. <b>Vì sao sai:</b> nguyên nhân là tài nguyên không được giải phóng. <b>Hậu quả:</b> sự cố quay lại, muộn hơn và khó đoán hơn. <b>Cách tránh:</b> theo dõi xu hướng số fd và RSS theo thời gian; tăng giới hạn chỉ sau khi xác nhận không có rò rỉ.</p>
+
+    <h3>Sai lầm 6: Làm I/O đồng bộ hoặc việc nặng CPU trên thread phục vụ</h3>
+    <p><b>Biểu hiện:</b> <code>fs.readFileSync</code> trong handler; phân tích PDF trên thread chính; đọc file trên thread giao diện. <b>Vì sao sai:</b> thread bị chặn không phục vụ được gì khác. <b>Hậu quả:</b> mọi request khác hoặc mọi thao tác chạm phải chờ (Ví dụ 4). <b>Cách tránh:</b> API bất đồng bộ cho I/O; việc nặng CPU đưa sang worker (Chương 1.10).</p>
+
+    <h3>Sai lầm 7: Đọc ulimit trong shell và tin đó là giới hạn của service</h3>
+    <p><b>Biểu hiện:</b> “<code>ulimit -n</code> là 65536 mà vẫn EMFILE”. <b>Vì sao sai:</b> service nhận giới hạn từ systemd hoặc container, không từ shell. <b>Hậu quả:</b> chẩn đoán sai hướng. <b>Cách tránh:</b> luôn đọc <code>/proc/&lt;pid&gt;/limits</code> của chính process.</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> System call là gì, và vì sao chương trình không truy cập phần cứng trực tiếp? Kể các system call chính mà process Node.js của EAP thực hiện khi phục vụ một request từ Nginx có truy vấn PostgreSQL.</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt process và thread về bộ nhớ, cô lập lỗi và giao tiếp. Phân biệt <code>rss</code>, <code>heapUsed</code> và <code>external</code> trong <code>process.memoryUsage()</code>. Vì sao một process có <code>heapUsed</code> 300 MB lại có thể có RSS 2 GB?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt SIGTERM và SIGKILL. Một process thoát với mã 134, 137 và 143: mỗi mã gợi ý điều gì, và bạn kiểm tra tiếp ở đâu?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao Node.js dùng epoll cho socket nhưng dùng thread pool cho file? Hệ quả với những thao tác như <code>dns.lookup</code> và băm mật khẩu là gì?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao graceful shutdown cần hạn chót, và vì sao hạn chót đó phải ngắn hơn thời gian chờ của trình quản lý process? Vì sao graceful shutdown không đủ để deploy không gián đoạn với một instance?</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> API của EAP bắt đầu trả lỗi “EMFILE: too many open files” sau ba ngày chạy liên tục, dù lưu lượng không tăng. Lập kế hoạch chẩn đoán từng bước bằng công cụ của hệ điều hành, và nêu các nguyên nhân có khả năng.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Trong giờ có nhiều upload, người dùng báo đăng nhập mất 4–5 giây, và log cho thấy lời gọi tới nhà cung cấp LLM có thời gian “trước khi kết nối” bất thường. CPU chỉ ở mức 60%. Phân tích nguyên nhân dựa trên cấu trúc process Node.js và đề xuất cách xử lý.</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Sau sự cố OOM, một đồng nghiệp đề xuất: “Nâng máy lên 16 GB RAM và đặt <code>oom_score_adj=-1000</code> cho process Node.js để kernel không bao giờ kill nó nữa.” Đánh giá đề xuất này.</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p>System call là cách chương trình trong user space yêu cầu kernel làm việc thay mình. CPU chuyển sang chế độ đặc quyền, kernel kiểm tra và thực hiện. Chương trình không truy cập phần cứng trực tiếp vì phần cứng phải được chia sẻ và các process phải được cô lập. Ranh giới này do CPU cưỡng chế.</p>
+        <p>Một request điển hình:</p>
+        <ul>
+          <li><code>epoll_wait</code> (chờ sự kiện).</li>
+          <li><code>accept4</code> (nhận kết nối từ Nginx, nếu là kết nối mới).</li>
+          <li><code>read</code> (đọc request).</li>
+          <li><code>writev</code> trên socket tới PostgreSQL (gửi truy vấn), <code>epoll_wait</code> (chờ kết quả), <code>read</code> (đọc kết quả).</li>
+          <li><code>writev</code> (gửi phản hồi tới Nginx).</li>
+          <li>Có thể <code>close</code> nếu kết nối không được giữ lại.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <p>Process có không gian bộ nhớ riêng. Lỗi nghiêm trọng chỉ làm chết process đó. Giao tiếp giữa các process qua kernel (pipe, socket). Thread trong cùng process dùng chung bộ nhớ, lỗi nghiêm trọng làm chết cả process, giao tiếp trực tiếp qua bộ nhớ nhưng cần đồng bộ.</p>
+        <p><code>rss</code>: phần bộ nhớ của process đang nằm trong RAM. <code>heapUsed</code>: đối tượng JavaScript trong heap của V8. <code>external</code>: bộ nhớ ngoài heap do đối tượng JavaScript giữ, chủ yếu là Buffer.</p>
+        <p>RSS 2 GB với heapUsed 300 MB khi process giữ nhiều Buffer lớn, như file upload trong bộ nhớ hoặc dữ liệu mạng. Một phần nhỏ hơn là bộ nhớ mà V8 và bộ cấp phát đã xin nhưng chưa trả lại hệ điều hành, cùng code và stack của các thread.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <p>SIGTERM là yêu cầu kết thúc, process bắt được và dọn dẹp được. SIGKILL dừng ngay, không bắt được.</p>
+        <ul>
+          <li><b>134</b> (SIGABRT): process tự hủy. Với Node.js thường là V8 hết heap. Xem stderr của process (“JavaScript heap out of memory”).</li>
+          <li><b>137</b> (SIGKILL): bị dừng cưỡng bức. Xem <code>dmesg</code> để tìm OOM killer, log của systemd để tìm “stop-sigterm timed out”, hoặc lịch sử thao tác của người vận hành.</li>
+          <li><b>143</b> (SIGTERM): chết vì SIGTERM mà không xử lý, tức không có graceful shutdown. Thường trùng với thời điểm deploy hoặc restart.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p>epoll báo khi fd sẵn sàng đọc hoặc ghi mà không bị chặn. Với socket, điều này có ý nghĩa: chưa có dữ liệu thì chưa sẵn sàng. Với file thường, kernel luôn coi là sẵn sàng, và epoll từ chối theo dõi file thường. Vì vậy libuv đọc file bằng thao tác blocking trên một thread trong pool, thay cho thread chính.</p>
+        <p>Hệ quả: những thao tác không có dạng non-blocking đều chia nhau 4 thread mặc định. Đó là <code>fs</code>, <code>dns.lookup</code> (dùng hàm phân giải blocking của hệ điều hành), <code>pbkdf2</code>/<code>scrypt</code>, <code>zlib</code> bất đồng bộ và nhiều addon như Argon2. Khi một loại việc chiếm hết pool, các loại khác phải xếp hàng, dù chúng chẳng liên quan.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p><b>Cần hạn chót</b> vì có những kết nối không tự kết thúc: SSE, keep-alive, request treo vì phụ thuộc chậm. Không có hạn chót, process có thể chờ mãi.</p>
+        <p><b>Phải ngắn hơn trình quản lý process</b> vì khi hết thời gian chờ của systemd hay Docker, process bị SIGKILL. Mọi bước dọn dẹp chưa chạy (đóng pool, xả log, ghi trạng thái) sẽ không bao giờ chạy, và log không ghi được lý do. Hạn chót của ứng dụng ngắn hơn cho phép nó tự thoát có kiểm soát và ghi lại những gì chưa xong.</p>
+        <p><b>Không đủ cho zero-downtime với một instance</b> vì từ lúc process cũ ngừng nhận kết nối tới lúc process mới sẵn sàng, không có ai nhận request mới. Nginx sẽ trả 502. Cần ít nhất hai instance và cơ chế chuyển lưu lượng: rút một instance khỏi danh sách, chờ nó tắt, rồi khởi động bản mới (Chương 1.11, 4.7).</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <ol>
+          <li>Xác nhận giới hạn thật: <code>grep "open files" /proc/&lt;pid&gt;/limits</code>.</li>
+          <li>Đếm và phân loại fd: <code>ls -l /proc/&lt;pid&gt;/fd</code>, xem là socket, file hay pipe.</li>
+          <li>Nếu là socket: <code>ss -tanp</code> lọc theo PID, đếm theo trạng thái và địa chỉ đích. <code>CLOSE-WAIT</code> nhiều nghĩa là ứng dụng không đóng kết nối mà bên kia đã đóng. Nhiều <code>ESTAB</code> tới cùng một đích nghĩa là tạo kết nối mới liên tục thay vì dùng lại.</li>
+          <li>Nếu là file: xem đường dẫn, tìm chỗ mở mà không đóng, ví dụ stream đọc file upload không đóng khi lỗi.</li>
+          <li>Đối chiếu với giám sát: số fd tăng đều theo thời gian dù tải không tăng là rò rỉ.</li>
+        </ol>
+        <p><b>Nguyên nhân có khả năng:</b> tạo HTTP client hoặc agent mới cho mỗi lời gọi ra ngoài (ví dụ tới LLM); stream file không được đóng ở nhánh lỗi; kết nối mượn từ pool không được trả (lỗi ở Chương 1.8) làm pool tạo kết nối mới; file tạm của upload không bị xóa và vẫn giữ mở.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p><b>Phân tích:</b> CPU 60% cho thấy không phải thiếu CPU tổng. Cả đăng nhập (Argon2 chạy trong thread pool) lẫn lời gọi LLM (<code>dns.lookup</code> trước khi kết nối, chạy trong thread pool) đều chậm, trong khi xử lý upload dùng nhiều thao tác <code>fs</code> (cũng trong thread pool). Nguyên nhân có khả năng nhất: <b>thread pool 4 thread bị chiếm bởi đọc và ghi file của upload</b>, nên băm mật khẩu và phân giải tên miền phải xếp hàng.</p>
+        <p><b>Cách xử lý:</b></p>
+        <ul>
+          <li><b>Đo trước:</b> thời gian chờ trong pool, ví dụ đo trực tiếp thời gian của <code>dns.lookup</code> và <code>argon2.verify</code>.</li>
+          <li><b>Ngắn hạn:</b> tăng <code>UV_THREADPOOL_SIZE</code> (ví dụ 8–16) để giảm tranh chấp. Đặt qua biến môi trường của service, trước khi process khởi động.</li>
+          <li><b>Giảm tải cho pool:</b> giới hạn số upload xử lý đồng thời (Ví dụ 1); giữ kết nối tới LLM để không phải phân giải tên miền mỗi lần (Chương 1.6).</li>
+          <li><b>Dài hạn:</b> chuyển xử lý tài liệu sang process worker riêng (Chương 1.10, 4.13), để việc nặng không chia tài nguyên với luồng phục vụ người dùng.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p><b>Điểm hợp lý:</b> thêm RAM cho dư địa là cách giảm rủi ro nhanh, chấp nhận được như biện pháp tạm thời.</p>
+        <p><b>Điểm không hợp lý:</b></p>
+        <ul>
+          <li>Thiết kế vẫn có bộ nhớ tăng theo số upload đồng thời mà không có trần, nên 16 GB chỉ dời ngưỡng: khoảng 30 upload đồng thời thay vì 5.</li>
+          <li><code>oom_score_adj=-1000</code> không làm bộ nhớ nhiều thêm. Nó chỉ chuyển nạn nhân sang process khác. Khi hết RAM, OOM killer sẽ giết PostgreSQL hoặc Nginx, và hậu quả tệ hơn: database khởi động lại, mọi kết nối bị cắt. Nó bảo vệ đúng thủ phạm và hy sinh nạn nhân.</li>
+        </ul>
+        <p><b>Kết luận:</b> không chấp nhận. Làm theo Ví dụ 1:</p>
+        <ul>
+          <li>Đặt trần đồng thời và xử lý theo luồng.</li>
+          <li>Đặt giới hạn bộ nhớ cho từng service, để thủ phạm tự chịu hậu quả.</li>
+          <li>Nếu cần, bảo vệ PostgreSQL theo khuyến nghị trong tài liệu của nó.</li>
+          <li>Chỉ thêm RAM khi số đo cho thấy nhu cầu hợp lệ vượt khả năng hiện có.</li>
+        </ul>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>EAP vẫn chạy trên một máy chủ 2 vCPU, 4 GB RAM (Nginx, API Node.js, PostgreSQL với <code>shared_buffers</code> 1 GB), API do systemd quản lý với cấu hình mặc định (không có <code>MemoryMax</code>, <code>TimeoutStopSec</code> mặc định, không xử lý SIGTERM). Trong một tuần, đội thu được ba đoạn log:</p>
+      <pre><code>(A) Thứ Hai 09:12
+eap-api.service: Main process exited, code=killed, status=9/KILL
+kernel: Out of memory: Killed process 2143 (node) ... anon-rss:2611304kB ...
+
+(B) Thứ Tư 22:00, lúc deploy
+eap-api.service: State 'stop-sigterm' timed out. Killing.
+eap-api.service: Killing process 3310 (node) with signal SIGKILL.
+eap-api.service: Main process exited, code=killed, status=9/KILL
+(nhiều người dùng báo câu trả lời bị cắt và một tài liệu ở trạng thái processing mãi)
+
+(C) Thứ Sáu 15:40
+{"level":"error","err":{"code":"EMFILE","syscall":"open","path":"/var/lib/eap/tmp/upload-8f1c"},"msg":"upload failed"}
+{"level":"error","err":{"code":"EMFILE","syscall":"connect"},"msg":"LLM request failed"}</code></pre>
+      <p>Ghi chú: (B) xảy ra sau khi một thành viên đã thêm <code>process.on("SIGTERM", () =&gt; server.close(() =&gt; process.exit(0)))</code>.</p>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Chẩn đoán từng đoạn log.</li>
+        <li>Thiết kế cấu hình vận hành cho process API: giới hạn, khởi động lại, tắt có trật tự.</li>
+        <li>Lập ngân sách bộ nhớ cho cả máy.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>Chưa có ngân sách cho máy thứ hai trong quý này.</li>
+        <li>Upload vẫn đồng bộ cho tới khi có job nền (Chương 4.13).</li>
+        <li>Deploy tối đa mất 1 phút.</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li>Với (A), (B), (C): nguyên nhân, cách kiểm chứng bằng công cụ hệ điều hành, cách sửa.</li>
+        <li>Giải thích vì sao đoạn code xử lý SIGTERM đã thêm không ngăn được (B), và viết lại quy trình tắt.</li>
+        <li>Viết phần <code>[Service]</code> của file unit systemd, giải thích từng dòng.</li>
+        <li>Lập bảng ngân sách bộ nhớ của máy, và suy ra số upload xử lý đồng thời tối đa.</li>
+        <li>Nêu 3 chỉ số cấp process cần giám sát, kèm ngưỡng cảnh báo.</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2–L3):</b> nhận đúng (A) là OOM killer toàn máy, (B) là SIGKILL sau thời gian chờ do kết nối dài giữ <code>server.close</code>, (C) là cạn fd; đề xuất <code>MemoryMax</code>, hạn chót tắt, kiểm tra <code>/proc/&lt;pid&gt;/limits</code>.</li>
+        <li><b>Tốt (L3):</b> quy trình tắt đóng kết nối rảnh và kết thúc SSE; ngân sách bộ nhớ có số liệu và suy ra giới hạn đồng thời; phân biệt nâng giới hạn fd với sửa rò rỉ.</li>
+        <li><b>Xuất sắc (L4):</b> nhận ra tài liệu “processing mãi” là hậu quả của việc bị dừng giữa chừng, và đề xuất cơ chế phục hồi (đánh dấu lại khi khởi động, hoặc trạng thái có thời hạn); nhận ra (C) có thể liên quan tới file tạm không được dọn sau (A) và (B); đặt hạn chót lồng nhau nhất quán với giới hạn 1 phút.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>(B): <code>server.close()</code> chờ điều gì trước khi gọi callback? Những kết nối nào của EAP không bao giờ tự kết thúc trong 90 giây?</li>
+        <li>(C): lỗi xảy ra ở cả <code>open</code> lẫn <code>connect</code>: điều đó nói gì về loại tài nguyên bị cạn? Sau mỗi lần process bị SIGKILL giữa upload, file tạm còn lại ở đâu?</li>
+        <li>Ngân sách bộ nhớ: bắt đầu từ 4 GB, trừ những gì không thể nén (hệ điều hành, PostgreSQL), rồi chia phần còn lại.</li>
+        <li>Tài liệu “processing mãi”: ai sẽ chuyển nó sang <code>failed</code> nếu process xử lý nó đã chết?</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>1. Chẩn đoán.</b></p>
+      <table>
+        <thead><tr><th>Log</th><th>Nguyên nhân</th><th>Kiểm chứng</th><th>Sửa</th></tr></thead>
+        <tbody>
+          <tr><td>(A)</td><td>Toàn máy hết RAM, OOM killer chọn node (RSS 2,6 GB) do nhiều upload đồng thời</td><td><code>dmesg -T</code>; số upload trong log quanh 09:12; tái hiện trên staging với <code>process.memoryUsage()</code></td><td><code>diskStorage</code>; semaphore giới hạn xử lý đồng thời; <code>MemoryMax</code>; <code>--max-old-space-size</code></td></tr>
+          <tr><td>(B)</td><td>Hàm xử lý SIGTERM chỉ gọi <code>server.close</code>, vốn chờ mọi kết nối đóng. Các luồng SSE và upload dài giữ kết nối. Sau 90 giây, systemd gửi SIGKILL</td><td>Log systemd “stop-sigterm timed out”; số kết nối đang mở lúc deploy (<code>ss -tnp</code>); thời điểm câu trả lời bị cắt</td><td>Quy trình tắt mục 3.7: đóng kết nối rảnh, kết thúc SSE có thông báo, hạn chót trong ứng dụng; <code>TimeoutStopSec</code> khớp với hạn chót</td></tr>
+          <tr><td>(C)</td><td>Hết fd: cả <code>open</code> (file) và <code>connect</code> (socket) cùng thất bại. Nguồn có khả năng: stream file upload không được đóng ở nhánh lỗi; client HTTP mới cho mỗi lời gọi LLM; giới hạn mềm còn thấp</td><td><code>/proc/&lt;pid&gt;/limits</code>; <code>ls -l /proc/&lt;pid&gt;/fd</code> phân loại; <code>ss</code> đếm theo trạng thái và đích; xu hướng số fd theo ngày</td><td>Sửa rò rỉ trước (đóng trong <code>finally</code>, client HTTP dùng chung); sau đó đặt <code>LimitNOFILE</code>; giám sát số fd</td></tr>
+        </tbody>
+      </table>
+      <p><b>Phát hiện thêm:</b> sau (A) và (B), file tạm của các upload bị dừng giữa chừng không bao giờ bị xóa, và tài liệu còn ở trạng thái <code>processing</code>. Cần:</p>
+      <ul>
+        <li>Khi khởi động, dọn thư mục tạm.</li>
+        <li>Đánh dấu tài liệu <code>processing</code> quá một thời hạn (ví dụ 10 phút) thành <code>failed</code> với lý do “bị gián đoạn”, để người dùng tải lại.</li>
+      </ul>
+      <p>Đây là áp dụng nguyên lý “process có thể bị dừng bất kỳ lúc nào”.</p>
+      <p><b>2. Vì sao code SIGTERM không đủ:</b> <code>server.close</code> chỉ ngừng nhận kết nối mới và chờ kết nối hiện có tự đóng. Kết nối SSE (tới 2 phút) và upload đồng bộ (tới 300 giây, Chương 1.5) không tự đóng trong 90 giây. Không có hạn chót trong ứng dụng, nên systemd giết process.</p>
+      <p><b>Quy trình mới:</b></p>
+      <ol>
+        <li>Đặt <code>shuttingDown</code>.</li>
+        <li>Gọi <code>server.close</code> và <code>closeIdleConnections</code>.</li>
+        <li>Gửi sự kiện <code>server_restarting</code> rồi kết thúc mọi SSE trong 20 giây.</li>
+        <li>Upload đang xử lý: chờ tới hạn chót, sau đó để chúng thất bại (sẽ được đánh dấu <code>failed</code> khi khởi động lại).</li>
+        <li><code>pool.end</code>.</li>
+        <li>Thoát với mã 0. Hạn chót cứng 40 giây thì thoát với mã 1.</li>
+      </ol>
+      <p><b>3. File unit:</b></p>
+      <pre><code>[Service]
+# Không chạy bằng root
+User=eap
+Environment=NODE_OPTIONS=--max-old-space-size=1024
+# Giảm tranh chấp fs, dns.lookup, argon2 trong thread pool (Câu 7)
+Environment=UV_THREADPOOL_SIZE=8
+ExecStart=/usr/bin/node /opt/eap/api/dist/server.js
+# Tự khởi động lại khi chết bất thường
+Restart=on-failure
+RestartSec=2
+# Lớn hơn hạn chót 40 giây của ứng dụng; tổng thời gian dừng dưới 1 phút
+TimeoutStopSec=45
+# Vượt thì chỉ eap-api bị kill
+MemoryMax=1536M
+# Đặt sau khi đã sửa rò rỉ fd
+LimitNOFILE=65536</code></pre>
+      <p><b>4. Ngân sách bộ nhớ (ước lượng, cần đo xác nhận):</b></p>
+      <table>
+        <thead><tr><th>Thành phần</th><th>Ngân sách</th></tr></thead>
+        <tbody>
+          <tr><td>Hệ điều hành, Nginx, công cụ</td><td>0,4 GB</td></tr>
+          <tr><td>PostgreSQL: <code>shared_buffers</code> 1 GB + khoảng 25 backend</td><td>1,4 GB</td></tr>
+          <tr><td>API (<code>MemoryMax</code>)</td><td>1,5 GB</td></tr>
+          <tr><td>Dư cho page cache và đột biến</td><td>0,7 GB</td></tr>
+        </tbody>
+      </table>
+      <p>Trong 1,5 GB của API: nền 0,2 GB + chat và request thường khoảng 0,3 GB, còn khoảng 1 GB cho xử lý tài liệu. Với đỉnh khoảng 0,5 GB mỗi tài liệu, tối đa <b>2 tài liệu xử lý đồng thời</b>. Hàng đợi chờ tối đa 10, vượt thì trả <code>503</code> kèm <code>Retry-After</code>.</p>
+      <p><b>5. Giám sát:</b></p>
+      <ul>
+        <li>RSS của eap-api so với <code>MemoryMax</code>: cảnh báo ở 80%.</li>
+        <li>Số fd đang mở so với giới hạn: cảnh báo ở 70%, và cảnh báo khi xu hướng tăng đều trong 24 giờ.</li>
+        <li>Số lần khởi động lại của service và mã thoát: cảnh báo ngay với mỗi lần 137 hoặc 134.</li>
+      </ul>
+      <p>Thêm: độ dài hàng đợi xử lý tài liệu, và tỉ lệ 503 do hàng đợi đầy.</p>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li>Kernel đứng giữa chương trình và phần cứng để chia sẻ và cô lập. <b>System call</b> là cửa duy nhất. Với kernel, server của bạn chỉ là chuỗi <code>epoll_wait</code>, <code>accept</code>, <code>read</code>, <code>write</code>.</li>
+      <li><b>Process</b> có bộ nhớ và tài nguyên riêng; <b>thread</b> dùng chung. Process Node.js có một thread chạy JavaScript, một thread pool libuv (mặc định 4) và các thread của V8. Bộ nhớ có heap V8 (có giới hạn) và vùng ngoài heap (Buffer, không bị giới hạn heap chặn). RSS là con số quan trọng khi máy hết RAM.</li>
+      <li><b>Bộ lập lịch</b> chia CPU cho các thread. Việc nặng CPU không nhanh hơn khi có nhiều thread hơn số nhân.</li>
+      <li><b>File descriptor</b> đại diện cho file, socket, pipe, epoll, và có chung một giới hạn. Đọc giới hạn thật ở <code>/proc/&lt;pid&gt;/limits</code>. Số fd tăng đều là rò rỉ.</li>
+      <li><b>epoll</b> cho phép một thread phục vụ hàng nghìn socket. File thường, <code>dns.lookup</code> và một số crypto, zlib, addon đi qua thread pool, nên có thể nghẽn lẫn nhau.</li>
+      <li><b>Signal và mã thoát</b> cho biết process chết thế nào: 143 SIGTERM không xử lý, 137 SIGKILL (OOM killer hoặc hết thời gian chờ), 134 V8 hết heap. OOM killer có thể giết process vô tội.</li>
+      <li><b>Graceful shutdown</b> ngừng nhận việc, kết thúc kết nối dài, giải phóng tài nguyên trong hạn chót ngắn hơn của trình quản lý process. Nhưng mọi process đều có thể bị dừng bất kỳ lúc nào, nên tính đúng đắn phải dựa vào transaction, idempotency và phục hồi khi khởi động. <b>Giới hạn tài nguyên</b> theo service biến sự cố toàn máy thành sự cố cục bộ.</li>
+    </ul>
+    <p><b>Chương tiếp theo:</b> <a href="../../syllabus.html?id=1.10">1.10 Runtime, Memory và Concurrency</a>. Chương này nhìn process từ bên ngoài. Chương 1.10 đi vào bên trong runtime: event loop chạy qua những pha nào, garbage collection ảnh hưởng độ trễ ra sao, vì sao việc trích văn bản PDF làm nghẽn mọi request khác, và vì sao hai request đồng thời có thể cho kết quả sai.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>Remzi H. Arpaci-Dusseau, Andrea C. Arpaci-Dusseau — <i>Operating Systems: Three Easy Pieces</i>, các phần Virtualization (process, scheduling, memory) và Concurrency. <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/">pages.cs.wisc.edu/~remzi/OSTEP</a></li>
+      <li>Linux man-pages — <code>syscalls(2)</code>, <code>epoll(7)</code>, <code>signal(7)</code>, <code>getrlimit(2)</code>, <code>proc(5)</code>, <code>strace(1)</code>. <a href="https://man7.org/linux/man-pages/">man7.org/linux/man-pages</a></li>
+      <li>The Linux Kernel documentation — “Out Of Memory Management”, “EEVDF Scheduler”, cgroup v2 (<code>memory.max</code>). <a href="https://docs.kernel.org/">docs.kernel.org</a></li>
+      <li>Node.js Documentation — “Process” (signal events, <code>process.memoryUsage()</code>), “HTTP” (<code>server.close()</code>, <code>server.closeIdleConnections()</code>), “DNS” (implementation considerations: <code>dns.lookup</code> và thread pool), “CLI” (<code>UV_THREADPOOL_SIZE</code>, <code>--max-old-space-size</code>), “Don't Block the Event Loop (or the Worker Pool)”. <a href="https://nodejs.org/">nodejs.org</a></li>
+      <li>libuv — “Design overview” (event loop, thread pool, xử lý file I/O). <a href="https://docs.libuv.org/en/v1.x/design.html">docs.libuv.org</a></li>
+      <li>systemd — <code>systemd.service(5)</code> (<code>Restart=</code>, <code>TimeoutStopSec=</code>), <code>systemd.kill(5)</code>, <code>systemd.exec(5)</code> (<code>LimitNOFILE=</code>), <code>systemd.resource-control(5)</code> (<code>MemoryMax=</code>). <a href="https://www.freedesktop.org/software/systemd/man/">freedesktop.org</a></li>
+      <li>PostgreSQL Documentation — “Managing Kernel Resources”, mục “Linux Memory Overcommit”. <a href="https://www.postgresql.org/docs/current/kernel-resources.html">postgresql.org/docs</a></li>
+      <li>Docker Documentation — <code>docker container stop</code> (SIGTERM, thời gian chờ, SIGKILL). Kubernetes Documentation — “Pod Lifecycle: Termination of Pods”.</li>
+      <li>multer — README, cảnh báo về MemoryStorage. <a href="https://github.com/expressjs/multer">github.com/expressjs/multer</a></li>
+      <li>Brendan Gregg — <i>Systems Performance</i> (2nd ed.), Addison-Wesley, 2020: phương pháp USE, công cụ quan sát trên Linux.</li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

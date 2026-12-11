@@ -1,0 +1,885 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.6 · HTTP, HTTPS, DNS, TCP/IP, TLS — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.6">
+<article id="content" class="doc">
+
+  <h1>Chương 1.6 · HTTP, HTTPS, DNS, TCP/IP, TLS</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Chương nặng · Thời lượng ước tính: 6–8 giờ, nên chia làm hai buổi (mục 3.1–3.4, rồi 3.5–3.8) · Tiên quyết: <a href="c05.html">1.5 Networking Fundamentals</a></p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Mô tả được toàn bộ các bước từ lúc gõ URL tới lúc nhận phản hồi, và ước lượng được chi phí của mỗi bước theo số round trip. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Giải thích quá trình phân giải DNS, vai trò của TTL và cache, và lập được kế hoạch đổi bản ghi DNS khi chuyển hạ tầng. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Giải thích bắt tay TCP, flow control và congestion control, và vì sao dùng lại kết nối quan trọng với hiệu năng. <span class="level-tag">L2</span></li>
+      <li>Giải thích ba đảm bảo của TLS, quá trình bắt tay TLS 1.3 và chuỗi chứng chỉ, và chẩn đoán được các lỗi chứng chỉ phổ biến. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Dùng đúng ngữ nghĩa của HTTP: method an toàn và idempotent, nhóm status code, header điều khiển cache, cookie và CORS. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>So sánh HTTP/1.1, HTTP/2 và HTTP/3 theo vấn đề mà mỗi phiên bản giải quyết. <span class="level-tag">L2</span></li>
+      <li>Thiết kế được luồng streaming câu trả lời LLM từ nhà cung cấp tới trình duyệt qua reverse proxy, kể cả xử lý hủy và cấu hình proxy. <span class="level-tag">L3</span> <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Một cú bấm “Gửi câu hỏi” kích hoạt năm giao thức, mỗi giao thức giải một bài toán. Hiểu chúng là hiểu thời gian đi đâu, dữ liệu được bảo vệ ra sao, và lỗi có thể nằm ở đâu.</p>
+
+    <h3>Ba người dùng, ba trải nghiệm</h3>
+    <p>Ngày đầu tiên EAP có tính năng streaming, ba nhân viên cùng hỏi chatbot một câu.</p>
+    <ul>
+      <li><b>Người thứ nhất</b> thấy chữ hiện dần sau chưa tới một giây. Đúng như thiết kế.</li>
+      <li><b>Người thứ hai</b>, làm việc trong mạng của một ngân hàng, chờ 7 giây nhìn màn hình trống, rồi cả câu trả lời hiện ra cùng lúc. Proxy của mạng doanh nghiệp gom toàn bộ phản hồi trước khi chuyển cho trình duyệt.</li>
+      <li><b>Người thứ ba</b> mở trang lần đầu trong ngày sau khi đội vừa deploy. Trình duyệt dùng bản <code>index.html</code> cũ trong cache, trỏ tới file JavaScript cũ, nên giao diện không có tính năng streaming nào.</li>
+    </ul>
+    <p>Cả ba dùng cùng một code, cùng một server. Khác biệt nằm ở những gì xảy ra <em>giữa</em> trình duyệt và server: kết nối, mã hóa, các chặng proxy, cache và cách phản hồi được đóng khung. Đó là chủ đề của chương này.</p>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>Chương 1.5 cho thấy các tầng và các chặng. Chương này đi vào bốn giao thức mà mọi ứng dụng web đều dựa vào: DNS để tìm server, TCP để có kênh truyền tin cậy, TLS để bảo vệ kênh đó, và HTTP để nói chuyện. Chương 1.7 sẽ dùng ngữ nghĩa của HTTP để thiết kế API. Chương 4.16 sẽ dùng header cache cho CDN. Phần VIII sẽ dùng cơ chế streaming cho mọi tính năng AI.</p>
+
+    <h3>Vì sao đây là chương nặng</h3>
+    <aside class="callout" data-kind="note">
+      <p>Chương này dài vì mỗi giao thức đều trực tiếp dẫn tới những quyết định kiến trúc và những loại sự cố thật. Không cần nhớ mọi chi tiết. Hãy tập trung vào ba câu hỏi cho mỗi giao thức: <b>nó giải quyết vấn đề gì</b>, <b>nó tốn bao nhiêu round trip</b>, và <b>nó hỏng thì triệu chứng là gì</b>. Mục 3.1 là bản đồ của cả chương.</p>
+    </aside>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 Bản đồ: từ URL tới phản hồi</h3>
+      <p>Khi trình duyệt cần gửi request tới <code>https://app.eap.example/api/v1/conversations/c_8f2a/messages</code> mà chưa có kết nối sẵn:</p>
+      <table>
+        <thead><tr><th style="width:5%">#</th><th style="width:18%">Bước</th><th>Bài toán</th><th style="width:22%">Chi phí điển hình</th><th style="width:12%">Mục</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>DNS</td><td>Tên miền <code>app.eap.example</code> ứng với địa chỉ IP nào?</td><td>0 nếu có trong cache; một tới vài round trip tới resolver nếu không</td><td>3.2</td></tr>
+          <tr><td>2</td><td>TCP</td><td>Thiết lập kênh truyền byte tin cậy tới IP và port 443</td><td>1 RTT</td><td>3.3</td></tr>
+          <tr><td>3</td><td>TLS</td><td>Xác minh server đúng là <code>app.eap.example</code>, thống nhất khóa mã hóa</td><td>1 RTT với TLS 1.3</td><td>3.4</td></tr>
+          <tr><td>4</td><td>HTTP</td><td>Gửi request, chờ byte đầu tiên của phản hồi</td><td>1 RTT + thời gian xử lý của server</td><td>3.5, 3.6</td></tr>
+          <tr><td>5</td><td>Nhận phản hồi</td><td>Tải hết body, hoặc nhận dần nếu là stream</td><td>Phụ thuộc kích thước, băng thông và tốc độ sinh dữ liệu</td><td>3.8</td></tr>
+        </tbody>
+      </table>
+      <p>Với RTT 40 ms (khoảng Hà Nội tới Singapore), một request trên <b>kết nối mới</b> tốn khoảng 3 RTT = 120 ms tính tới lúc nhận byte đầu tiên, chưa tính DNS và thời gian xử lý của server. Trong đó 2 RTT (TCP và TLS) là chi phí riêng của việc mở kết nối. Trên <b>kết nối đã có</b>, chỉ còn 1 RTT = 40 ms. Đây là lý do chương này nhấn mạnh việc dùng lại kết nối.</p>
+      <aside class="callout" data-kind="term" data-term="Time To First Byte (TTFB)" data-vi="Thời gian tới byte đầu tiên">
+        <p><strong>Thời gian tới byte đầu tiên (Time To First Byte, TTFB)</strong> — khoảng thời gian từ lúc client bắt đầu gửi request tới lúc nhận được byte đầu tiên của phản hồi. Nó gồm thời gian mạng và thời gian server xử lý trước khi bắt đầu trả lời. Với chatbot dùng streaming, chỉ số người dùng cảm nhận rõ nhất là thời gian tới <em>token</em> đầu tiên (time to first token), gần với TTFB của luồng stream.</p>
+      </aside>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 DNS: từ tên miền tới địa chỉ IP</h3>
+      <aside class="callout" data-kind="term" data-term="DNS" data-vi="Hệ thống tên miền">
+        <p><strong>Hệ thống tên miền (Domain Name System, DNS)</strong> — cơ sở dữ liệu phân tán, phân cấp, ánh xạ tên miền tới các loại thông tin, phổ biến nhất là địa chỉ IP. Không có máy chủ nào giữ toàn bộ dữ liệu. Mỗi phần của cây tên miền được một nhóm máy chủ chịu trách nhiệm (authoritative).</p>
+      </aside>
+      <h4>Quá trình phân giải</h4>
+      <ol>
+        <li>Trình duyệt và hệ điều hành kiểm tra cache của mình. Nếu không có, hệ điều hành (stub resolver) hỏi một <b>recursive resolver</b>: resolver của nhà mạng, của công ty, hoặc dịch vụ công cộng.</li>
+        <li>Nếu resolver chưa có câu trả lời trong cache, nó hỏi từ gốc cây: <b>root server</b> chỉ đường tới máy chủ của tên miền cấp cao (TLD, như <code>.com</code>, <code>.vn</code>); máy chủ TLD chỉ đường tới máy chủ <b>authoritative</b> của <code>eap.example</code>; máy chủ authoritative trả về câu trả lời thật.</li>
+        <li>Resolver trả kết quả cho client, và cả hai cache kết quả trong thời gian bằng <b>TTL</b> của bản ghi.</li>
+      </ol>
+      <aside class="callout" data-kind="term" data-term="TTL" data-vi="Thời gian sống của bản ghi">
+        <p><strong>TTL (Time To Live)</strong> — trong DNS, số giây mà một bản ghi được phép nằm trong cache trước khi phải hỏi lại. TTL dài giảm tải và độ trễ phân giải. TTL ngắn giúp thay đổi có hiệu lực nhanh hơn.</p>
+      </aside>
+      <h4>Các loại bản ghi thường gặp</h4>
+      <table>
+        <thead><tr><th style="width:12%">Loại</th><th>Ý nghĩa</th><th>Ví dụ trong EAP</th></tr></thead>
+        <tbody>
+          <tr><td>A</td><td>Tên → địa chỉ IPv4</td><td><code>app.eap.example → 198.51.100.20</code></td></tr>
+          <tr><td>AAAA</td><td>Tên → địa chỉ IPv6</td><td>Nếu máy chủ có IPv6</td></tr>
+          <tr><td>CNAME</td><td>Tên này là bí danh của một tên khác; resolver phân giải tiếp tên đích</td><td><code>status.eap.example</code> trỏ tới tên miền của dịch vụ trang trạng thái bên ngoài</td></tr>
+          <tr><td>MX</td><td>Máy chủ nhận email cho tên miền, kèm độ ưu tiên</td><td>Email gửi tới <code>support@eap.example</code></td></tr>
+          <tr><td>TXT</td><td>Văn bản tùy ý; dùng cho xác minh quyền sở hữu tên miền và chính sách email (SPF, DKIM)</td><td>Chứng minh EAP được phép gửi email nhân danh <code>eap.example</code></td></tr>
+          <tr><td>NS</td><td>Máy chủ authoritative của một vùng tên miền</td><td>Do nhà cung cấp DNS quản lý</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="foundation">
+        <p>Một tên đã có CNAME thì không được có bản ghi nào khác. Vì vậy theo chuẩn DNS, tên miền gốc của một vùng (<code>eap.example</code>, gọi là apex) không thể là CNAME, vì nó luôn phải có bản ghi NS và SOA. Đây là lý do nhiều nhà cung cấp DNS có các loại bản ghi riêng (thường gọi là ALIAS hoặc CNAME flattening) cho tên miền gốc. Chúng không phải bản ghi DNS chuẩn mà là tính năng của nhà cung cấp.</p>
+      </aside>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Đổi bản ghi DNS là có hiệu lực ngay.” <b>Thực tế:</b> mọi resolver đã cache bản ghi cũ sẽ tiếp tục trả bản ghi cũ cho tới khi TTL hết. Với TTL 86.400 giây (1 ngày), một số người dùng có thể vẫn tới máy chủ cũ sau gần một ngày. Một số resolver và client còn giữ cache lâu hơn TTL.
+          Câu trả lời “không tồn tại” cũng được cache (negative caching), nên tạo bản ghi sau khi đã có người hỏi cũng có thể phải chờ. <b>Hệ quả nếu hiểu sai:</b> tắt máy chủ cũ ngay sau khi đổi DNS làm mất một phần người dùng. Ví dụ 2 sẽ lập kế hoạch cho tình huống này.</p>
+      </aside>
+      <p>DNS chủ yếu dùng UDP port 53 cho truy vấn, và chuyển sang TCP khi câu trả lời lớn. Truy vấn DNS truyền thống không mã hóa. Các biến thể DNS over HTTPS và DNS over TLS mã hóa truy vấn giữa client và resolver.
+        Với backend, cần nhớ rằng mỗi lần mở kết nối mới tới một tên miền có thể cần một lần phân giải. Đó là thêm một lý do để dùng lại kết nối tới nhà cung cấp LLM.</p>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 TCP: bắt tay, điều khiển luồng, điều khiển tắc nghẽn</h3>
+      <aside class="callout" data-kind="term" data-term="Three-way Handshake" data-vi="Bắt tay ba bước">
+        <p><strong>Bắt tay ba bước (Three-way Handshake)</strong> — quá trình thiết lập kết nối TCP: client gửi SYN, server trả SYN-ACK, client gửi ACK. Hai bên thống nhất số thứ tự ban đầu để đánh số byte. Client chỉ gửi được dữ liệu sau khi nhận SYN-ACK, nên thiết lập kết nối tốn 1 RTT.</p>
+      </aside>
+      <h4>Hai cơ chế điều tiết tốc độ</h4>
+      <dl class="concept-grid">
+        <dt>Điều khiển luồng (flow control)</dt>
+        <dd>Bảo vệ <b>bên nhận</b>. Bên nhận báo còn bao nhiêu chỗ trống trong bộ đệm (receive window). Bên gửi không gửi vượt quá con số đó. Nếu ứng dụng nhận đọc chậm, bên gửi sẽ bị chậm lại theo.</dd>
+        <dt>Điều khiển tắc nghẽn (congestion control)</dt>
+        <dd>Bảo vệ <b>mạng</b>. Bên gửi tự giới hạn lượng dữ liệu chưa được xác nhận (congestion window). Kết nối mới bắt đầu với cửa sổ nhỏ (slow start; giá trị khởi đầu phổ biến là 10 segment, khoảng 14 KB, theo RFC 6928), rồi tăng nhanh khi dữ liệu được xác nhận đều đặn, và giảm khi phát hiện mất gói.</dd>
+      </dl>
+      <aside class="callout" data-kind="term" data-term="Congestion Control" data-vi="Điều khiển tắc nghẽn">
+        <p><strong>Điều khiển tắc nghẽn (Congestion Control)</strong> — cơ chế để mỗi kết nối TCP tự điều chỉnh tốc độ gửi theo khả năng của mạng, tránh để mạng bị quá tải. Hệ quả thực tế: một kết nối mới không thể dùng ngay toàn bộ băng thông. Nó phải “làm nóng” qua vài round trip.</p>
+      </aside>
+      <aside class="callout" data-kind="principle">
+        <p><b>Dùng lại kết nối.</b> Mỗi kết nối mới trả chi phí bắt tay TCP (1 RTT), bắt tay TLS (thêm 1 RTT), có thể thêm DNS, và bắt đầu chậm do slow start. Một kết nối đã “nóng” không phải trả những chi phí này. Vì vậy:
+          trình duyệt giữ kết nối tới server để dùng lại; backend nên dùng connection pool khi gọi database (Chương 1.8) và giữ kết nối khi gọi API bên ngoài như nhà cung cấp LLM. Ví dụ thanh toán ở <a href="c05.html">Chương 1.5</a> đã định lượng điều này.
+          <br><b>Ngoại lệ:</b> kết nối giữ quá lâu cũng có chi phí (tài nguyên server, kết nối “chết” mà không biết), nên pool cần giới hạn thời gian rảnh và kiểm tra kết nối.</p>
+      </aside>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “HTTP keep-alive và TCP keepalive là một.” <b>Thực tế:</b> <b>HTTP keep-alive</b> (kết nối bền) là việc dùng lại một kết nối TCP cho nhiều request HTTP. Đây là mặc định của HTTP/1.1. <b>TCP keepalive</b> là cơ chế gửi gói thăm dò trên một kết nối đang rảnh để phát hiện bên kia đã biến mất, hoặc để giữ ánh xạ NAT và firewall khỏi hết hạn.
+          Hai thứ giải quyết hai vấn đề khác nhau. Các phiên bản Node.js gần đây bật HTTP keep-alive mặc định cho agent toàn cục, nhưng vẫn nên kiểm tra cấu hình client HTTP mà bạn dùng.</p>
+      </aside>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 TLS và HTTPS</h3>
+      <aside class="callout" data-kind="term" data-term="TLS" data-vi="Bảo mật tầng giao vận">
+        <p><strong>TLS (Transport Layer Security)</strong> — giao thức tạo một kênh an toàn trên một kênh không an toàn như TCP. HTTPS là HTTP chạy bên trong TLS. Phiên bản hiện hành là TLS 1.3 (RFC 8446, 2018).</p>
+      </aside>
+      <h4>Ba đảm bảo, không chỉ một</h4>
+      <table>
+        <thead><tr><th style="width:20%">Đảm bảo</th><th>Ý nghĩa</th><th style="width:34%">Nếu thiếu</th></tr></thead>
+        <tbody>
+          <tr><td>Bảo mật (confidentiality)</td><td>Chỉ hai đầu đọc được nội dung</td><td>Mạng Wi-Fi công cộng đọc được cookie session, câu hỏi và tài liệu</td></tr>
+          <tr><td>Toàn vẹn (integrity)</td><td>Nội dung không bị sửa trên đường đi mà không bị phát hiện</td><td>Một chặng trung gian chèn mã độc vào file JavaScript của SPA</td></tr>
+          <tr><td>Xác thực (authentication)</td><td>Client chắc chắn đang nói chuyện với đúng chủ của tên miền</td><td>Kẻ tấn công giả làm server, nhận mật khẩu của người dùng</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “HTTPS chỉ cần cho trang đăng nhập và thanh toán, vì nó chỉ để mã hóa.” <b>Thực tế:</b> toàn vẹn và xác thực quan trọng với mọi trang. Một trang HTTP không có dữ liệu nhạy cảm vẫn có thể bị sửa trên đường đi để chèn script đánh cắp session từ trang khác của cùng ứng dụng.
+          Ngoài ra, nhiều tính năng của trình duyệt (service worker, các API cần quyền, cookie có cờ <code>Secure</code>) chỉ hoạt động trong ngữ cảnh an toàn. Mọi thứ nên chạy HTTPS.</p>
+      </aside>
+
+      <h4>Bắt tay TLS 1.3</h4>
+      <p>Sau khi có kết nối TCP, client gửi <b>ClientHello</b>, gồm các thuật toán hỗ trợ, phần khóa tạm của client để trao đổi khóa, và tên miền muốn kết nối (SNI). Server trả <b>ServerHello</b> với phần khóa tạm của mình. Từ đây hai bên tính ra cùng một khóa phiên, và phần còn lại của bắt tay được mã hóa.
+        Server gửi chứng chỉ, một chữ ký chứng minh nó giữ khóa riêng tương ứng với chứng chỉ, và thông điệp kết thúc. Client kiểm tra chứng chỉ, gửi thông điệp kết thúc của mình, và có thể gửi request HTTP ngay sau đó. Tổng cộng: <b>1 RTT</b>. Với TLS 1.2, con số này là 2 RTT.</p>
+      <p>TLS 1.3 còn có chế độ <b>0-RTT</b> khi kết nối lại tới server đã gặp: client gửi dữ liệu ngay trong thông điệp đầu tiên. Đổi lại, dữ liệu 0-RTT có thể bị kẻ tấn công ghi lại và gửi lại (replay). Vì vậy chỉ nên cho phép 0-RTT với request an toàn và idempotent (mục 3.5).</p>
+      <aside class="callout" data-kind="term" data-term="Certificate Authority (CA)" data-vi="Tổ chức cấp chứng chỉ">
+        <p><strong>Tổ chức cấp chứng chỉ (Certificate Authority, CA)</strong> — tổ chức được hệ điều hành và trình duyệt tin cậy, xác nhận rằng một khóa công khai thuộc về chủ của một tên miền bằng cách ký vào chứng chỉ. Danh sách CA gốc được tin cậy nằm trong <b>trust store</b> của hệ điều hành hoặc trình duyệt.</p>
+      </aside>
+      <h4>Chuỗi chứng chỉ</h4>
+      <p>CA gốc hiếm khi ký trực tiếp chứng chỉ cho tên miền. Khóa của CA gốc được giữ rất cẩn thận, thường ngoại tuyến. CA gốc ký cho một hoặc vài <b>CA trung gian</b>, và CA trung gian ký chứng chỉ cho tên miền (chứng chỉ “lá”). Server phải gửi chứng chỉ lá <em>và</em> các chứng chỉ trung gian. Client tự có CA gốc trong trust store.
+        Client kiểm tra: chữ ký của từng mắt xích hợp lệ; chuỗi dẫn tới một CA gốc được tin cậy; tên miền khớp với chứng chỉ; thời điểm hiện tại nằm trong thời hạn hiệu lực.</p>
+      <aside class="callout" data-kind="practice">
+        <p><b>Ba lỗi chứng chỉ phổ biến nhất trong vận hành:</b></p>
+        <ol>
+          <li><b>Hết hạn</b> vì gia hạn thủ công và bị quên. Cách tránh: dùng giao thức ACME (RFC 8555) để cấp và gia hạn tự động, ví dụ với Let's Encrypt. Kiểu xác minh HTTP-01 của ACME cần truy cập được port 80, một lý do để mở port 80 trong <a href="c05.html">Chương 1.5</a>. Xu hướng của ngành là rút ngắn thời hạn chứng chỉ, nên tự động hóa là bắt buộc. Kèm theo đó là cảnh báo khi chứng chỉ sắp hết hạn.</li>
+          <li><b>Thiếu chứng chỉ trung gian</b> trong cấu hình server. Trình duyệt đôi khi vẫn chạy được, vì có thể tự tải chứng chỉ trung gian hoặc đã cache nó, nhưng curl, Node.js, ứng dụng di động và hệ thống của đối tác thì báo lỗi. Triệu chứng là “trình duyệt chạy, còn tích hợp thì lỗi”.</li>
+          <li><b>Tên miền không khớp</b>, ví dụ chứng chỉ cho <code>app.eap.example</code> nhưng client gọi <code>api.eap.example</code>.</li>
+        </ol>
+      </aside>
+      <p><b>HSTS</b> (HTTP Strict Transport Security, RFC 6797) là header mà server gửi để yêu cầu trình duyệt chỉ dùng HTTPS cho tên miền này trong một khoảng thời gian, kể cả khi người dùng gõ <code>http://</code>. Nó chặn kiểu tấn công hạ cấp xuống HTTP ở lần truy cập sau.</p>
+      <p><b>Kết thúc TLS ở đâu?</b> Trong EAP v0.1, Nginx giữ chứng chỉ và giải mã. Phần đi từ Nginx tới Node.js là HTTP thường qua loopback, không rời khỏi máy. Khi các thành phần nằm trên nhiều máy, phần mạng nội bộ có cần mã hóa không là một quyết định bảo mật cần cân nhắc, như kết nối tới database ở bài tập của Chương 1.5. Chương 6.8 sẽ trình bày chủ đề này.</p>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 Ngữ nghĩa của HTTP</h3>
+      <p>HTTP định nghĩa ngữ nghĩa trong RFC 9110 và cú pháp của từng phiên bản trong các RFC riêng. Một request gồm method, đường dẫn, các header và có thể có body. Một response gồm status code, các header và có thể có body. HTTP là <b>stateless</b>: mỗi request tự mang đủ thông tin để server xử lý. Những gì cần nhớ giữa các request (như đăng nhập) được thêm vào bằng cookie hoặc token.</p>
+
+      <h4>Method: an toàn và idempotent</h4>
+      <aside class="callout" data-kind="term" data-term="Safe and Idempotent Methods" data-vi="Method an toàn và idempotent">
+        <p><strong>Method an toàn (safe)</strong> — method mà client không yêu cầu thay đổi trạng thái của server: GET, HEAD, OPTIONS. <strong>Method idempotent</strong> — method mà gửi một lần hay nhiều lần giống hệt nhau thì <em>hiệu ứng</em> lên server như nhau: mọi method an toàn, cùng với PUT và DELETE. POST không idempotent theo định nghĩa. PATCH không được đảm bảo idempotent.</p>
+      </aside>
+      <table>
+        <thead><tr><th>Method</th><th>Ý nghĩa</th><th>An toàn</th><th>Idempotent</th></tr></thead>
+        <tbody>
+          <tr><td>GET</td><td>Lấy biểu diễn của tài nguyên</td><td>Có</td><td>Có</td></tr>
+          <tr><td>HEAD</td><td>Như GET nhưng không có body</td><td>Có</td><td>Có</td></tr>
+          <tr><td>POST</td><td>Xử lý dữ liệu gửi kèm theo ngữ nghĩa của tài nguyên; thường là tạo mới</td><td>Không</td><td>Không</td></tr>
+          <tr><td>PUT</td><td>Thay toàn bộ trạng thái của tài nguyên bằng dữ liệu gửi kèm</td><td>Không</td><td>Có</td></tr>
+          <tr><td>PATCH</td><td>Sửa một phần tài nguyên (RFC 5789)</td><td>Không</td><td>Không đảm bảo</td></tr>
+          <tr><td>DELETE</td><td>Xóa tài nguyên</td><td>Không</td><td>Có</td></tr>
+          <tr><td>OPTIONS</td><td>Hỏi khả năng giao tiếp; dùng trong preflight của CORS</td><td>Có</td><td>Có</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="principle">
+        <p><b>Ngữ nghĩa của method là một hợp đồng mà cả hệ thống dựa vào, không chỉ là quy ước đặt tên.</b> Trình duyệt, proxy, crawler và thư viện HTTP đều hành xử dựa trên nó. Trình duyệt có thể tải trước (prefetch) các link GET. Crawler đi theo mọi link GET. Một số client và proxy tự gửi lại request idempotent khi kết nối bị đứt.
+          Một endpoint <code>GET /documents/42/delete</code> có thể bị kích hoạt bởi bất kỳ thứ nào trong số đó. Một endpoint POST không idempotent có thể tạo bản ghi trùng nếu client gửi lại. Chương 1.7 sẽ dùng nguyên lý này để thiết kế API, kể cả cách làm POST an toàn khi gửi lại.</p>
+      </aside>
+
+      <h4>Status code</h4>
+      <table>
+        <thead><tr><th style="width:10%">Nhóm</th><th style="width:20%">Ý nghĩa</th><th>Mã hay gặp</th></tr></thead>
+        <tbody>
+          <tr><td>1xx</td><td>Thông tin tạm thời</td><td>101 chuyển giao thức (dùng khi nâng cấp lên WebSocket)</td></tr>
+          <tr><td>2xx</td><td>Thành công</td><td>200 OK; 201 Created; 202 Accepted (đã nhận, xử lý sau); 204 No Content</td></tr>
+          <tr><td>3xx</td><td>Chuyển hướng hoặc dùng cache</td><td>301/308 chuyển vĩnh viễn; 302/307 tạm thời; 304 Not Modified</td></tr>
+          <tr><td>4xx</td><td>Lỗi phía client: request không thể hoặc không được thực hiện</td><td>400 sai cú pháp; 401 chưa xác thực; 403 không có quyền; 404 không tìm thấy; 409 xung đột trạng thái; 413 quá lớn; 422 dữ liệu không hợp lệ về ngữ nghĩa; 429 quá nhiều request</td></tr>
+          <tr><td>5xx</td><td>Lỗi phía server</td><td>500 lỗi nội bộ; 502 gateway nhận phản hồi lỗi từ upstream; 503 tạm thời không phục vụ; 504 gateway chờ upstream quá lâu</td></tr>
+        </tbody>
+      </table>
+      <p>Phân biệt 4xx và 5xx có ý nghĩa vận hành: 4xx nghĩa là gửi lại y nguyên sẽ thất bại lần nữa, nên client không nên tự động thử lại (trừ 429 sau khi chờ). 5xx (đặc biệt 502, 503, 504) có thể là tạm thời. Hệ thống giám sát cũng dựa vào phân biệt này. Tỉ lệ 5xx tăng là dấu hiệu server có vấn đề, còn 4xx tăng thường là client gọi sai.
+        Trả <code>200</code> kèm body <code>{"error": ...}</code> phá vỡ mọi công cụ dựa trên status code. Chương 1.7 sẽ trình bày mô hình lỗi chuẩn.</p>
+
+      <h4>Đóng khung message</h4>
+      <p>Như đã thấy ở <a href="c05.html">Chương 1.5</a>, TCP chỉ là luồng byte, nên HTTP phải cho biết body kết thúc ở đâu. HTTP/1.1 có hai cách: header <code>Content-Length</code> cho biết trước độ dài; hoặc <code>Transfer-Encoding: chunked</code>, gửi body thành từng khối có ghi độ dài và kết thúc bằng một khối độ dài 0. Cách thứ hai cho phép server bắt đầu gửi khi chưa biết tổng độ dài, và là nền tảng của streaming ở HTTP/1.1. HTTP/2 và HTTP/3 không dùng chunked, mà chia mọi thứ thành frame.</p>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 HTTP/1.1, HTTP/2, HTTP/3</h3>
+      <p>Ngữ nghĩa (method, status, header) giống nhau ở cả ba phiên bản. Khác nhau là cách mang các thông điệp đó qua mạng, và mỗi phiên bản giải một giới hạn của phiên bản trước.</p>
+      <table>
+        <thead><tr><th style="width:16%">Phiên bản</th><th>Cách truyền</th><th>Vấn đề giải quyết</th><th>Giới hạn còn lại</th></tr></thead>
+        <tbody>
+          <tr><td>HTTP/1.1 (RFC 9112)</td><td>Văn bản; trên mỗi kết nối, một request phải xong mới tới request tiếp theo</td><td>Kết nối bền (so với HTTP/1.0)</td><td>Request sau phải chờ request trước trên cùng kết nối. Trình duyệt mở nhiều kết nối song song tới mỗi host (thường khoảng 6) để bù</td></tr>
+          <tr><td>HTTP/2 (RFC 9113)</td><td>Frame nhị phân; nhiều stream xen kẽ trên một kết nối TCP; nén header</td><td>Nhiều request đồng thời trên một kết nối; giảm số kết nối và kích thước header</td><td>Vẫn trên TCP: mất một gói thì mọi stream phải chờ (head-of-line blocking ở tầng TCP)</td></tr>
+          <tr><td>HTTP/3 (RFC 9114)</td><td>Trên QUIC (RFC 9000), chạy trên UDP; mỗi stream độc lập; TLS 1.3 tích hợp vào bắt tay của QUIC</td><td>Mất gói chỉ ảnh hưởng stream liên quan; thiết lập kết nối và mã hóa trong 1 RTT; kết nối giữ được khi thiết bị đổi mạng</td><td>Một số mạng doanh nghiệp chặn UDP, nên trình duyệt phải có đường lùi về HTTP/2</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="context">
+        <p>Phiên bản HTTP được thương lượng <b>cho từng chặng</b>. Trình duyệt và Nginx có thể dùng HTTP/2, trong khi Nginx gọi Node.js bằng HTTP/1.x qua loopback. Mặc định, Nginx dùng HTTP/1.0 khi chuyển tiếp tới upstream, nên mỗi request mở một kết nối mới tới Node.js. Muốn dùng lại kết nối tới upstream (keepalive), phải cấu hình <code>proxy_http_version 1.1</code> và xóa header <code>Connection</code> (<code>proxy_set_header Connection ""</code>). Riêng việc streaming có chạy hay không thì do cấu hình buffering quyết định (mục 3.8), không phải phiên bản HTTP tới upstream.
+          Với chặng ngắn qua loopback, lợi ích của HTTP/2 rất nhỏ. Lợi ích lớn nhất nằm ở chặng giữa trình duyệt và server, nơi RTT lớn và có nhiều request song song. Với ứng dụng có SSE, HTTP/2 còn tránh được giới hạn khoảng 6 kết nối mỗi host của HTTP/1.1: mỗi luồng SSE chiếm một kết nối, nên mở vài tab EAP có thể làm các request khác phải chờ.</p>
+      </aside>
+    </div>
+
+    <!-- 3.7 -->
+    <div class="concept">
+      <h3>3.7 Cookie, CORS và cache</h3>
+      <h4>Cookie</h4>
+      <aside class="callout" data-kind="term" data-term="Cookie" data-vi="Cookie">
+        <p><strong>Cookie</strong> — cặp tên–giá trị mà server yêu cầu trình duyệt lưu bằng header <code>Set-Cookie</code>, và trình duyệt tự động gửi lại trong header <code>Cookie</code> của các request phù hợp (RFC 6265). Đây là cách phổ biến nhất để mang session ID qua các request của một giao thức stateless.</p>
+      </aside>
+      <p>Cookie session của EAP:</p>
+      <pre><code>Set-Cookie: sid=9f8c...; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=28800</code></pre>
+      <table>
+        <thead><tr><th style="width:18%">Thuộc tính</th><th>Tác dụng</th><th style="width:32%">Bảo vệ khỏi</th></tr></thead>
+        <tbody>
+          <tr><td><code>HttpOnly</code></td><td>JavaScript không đọc được cookie</td><td>Script độc hại (XSS) đánh cắp session</td></tr>
+          <tr><td><code>Secure</code></td><td>Chỉ gửi qua HTTPS</td><td>Lộ cookie trên kết nối không mã hóa</td></tr>
+          <tr><td><code>SameSite=Lax</code></td><td>Không gửi cookie trong request do trang <em>khác site</em> khởi tạo, trừ điều hướng cấp cao nhất bằng GET</td><td>Phần lớn tấn công CSRF</td></tr>
+          <tr><td><code>Max-Age</code></td><td>Thời gian sống của cookie</td><td>Session tồn tại vô hạn</td></tr>
+        </tbody>
+      </table>
+      <p>Khi <code>SameSite</code> không được đặt, các trình duyệt phổ biến dựa trên Chromium áp dụng mặc định tương đương <code>Lax</code>. Không nên dựa vào mặc định: hãy đặt rõ. Phân biệt cookie session với token trong header <code>Authorization</code>, và chống CSRF đầy đủ, sẽ được trình bày ở Chương 6.9.</p>
+
+      <h4>Same-origin policy và CORS</h4>
+      <aside class="callout" data-kind="term" data-term="Same-Origin Policy and CORS" data-vi="Chính sách cùng nguồn gốc và CORS">
+        <p><strong>Chính sách cùng nguồn gốc (Same-Origin Policy)</strong> — quy tắc của trình duyệt: JavaScript của một trang chỉ được <em>đọc</em> phản hồi từ cùng origin, tức cùng scheme, host và port. <strong>CORS (Cross-Origin Resource Sharing)</strong> — cơ chế để server tuyên bố, qua các header <code>Access-Control-*</code>, rằng nó cho phép trang ở origin nào đọc phản hồi của mình.</p>
+      </aside>
+      <p>Với request “không đơn giản” (ví dụ method PUT hoặc DELETE, header <code>Content-Type: application/json</code>, hay header tùy chỉnh), trình duyệt gửi trước một request <b>preflight</b> bằng method OPTIONS để hỏi server có cho phép không. Chỉ khi server đồng ý, trình duyệt mới gửi request thật. Nếu request mang cookie, server phải trả <code>Access-Control-Allow-Credentials: true</code>, và <code>Access-Control-Allow-Origin</code> phải là một origin cụ thể, không được là <code>*</code>.</p>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “CORS bảo vệ API khỏi bị gọi từ nơi khác.” <b>Thực tế:</b> CORS là cơ chế <em>nới lỏng</em> chính sách cùng nguồn gốc, và chỉ trình duyệt thực thi nó. curl, script trên server, ứng dụng di động không quan tâm tới CORS. Ngay cả trong trình duyệt, một số request đơn giản vẫn được gửi tới server. CORS chỉ ngăn JavaScript của trang khác <em>đọc</em> phản hồi.
+          <b>Hệ quả nếu hiểu sai:</b> dựa vào CORS thay cho xác thực và phân quyền ở server. Mọi kiểm tra ở ranh giới tin cậy (<a href="c04.html">Chương 1.4</a>) vẫn bắt buộc.</p>
+      </aside>
+      <p><b>EAP v0.1 không cần CORS.</b> SPA và API được Nginx phục vụ từ cùng một origin, <code>https://app.eap.example</code> (<a href="c05.html">Chương 1.5</a>). Đây là một lợi ích ít được để ý của việc đặt SPA và API sau cùng một reverse proxy. Khi phát triển ở máy cá nhân, proxy của Vite dev server chuyển <code>/api</code> tới backend, cũng để giữ cùng origin. CORS chỉ trở nên cần thiết khi có trang ở origin khác gọi API, như cổng trợ giúp công khai trong bài tập của Chương 1.4.</p>
+
+      <h4>Cache của HTTP</h4>
+      <aside class="callout" data-kind="term" data-term="HTTP Caching" data-vi="Cache của HTTP">
+        <p><strong>Cache của HTTP (HTTP Caching)</strong> — cơ chế để trình duyệt và các cache trung gian lưu và dùng lại phản hồi, được điều khiển bằng header (RFC 9111). <code>Cache-Control</code> quy định có được lưu không, lưu ở đâu, và bao lâu. <code>ETag</code> là định danh phiên bản của nội dung, dùng để hỏi lại server “nội dung có đổi không?”.</p>
+      </aside>
+      <table>
+        <thead><tr><th style="width:30%">Chỉ thị</th><th>Ý nghĩa</th></tr></thead>
+        <tbody>
+          <tr><td><code>max-age=N</code></td><td>Dùng lại không cần hỏi server trong N giây</td></tr>
+          <tr><td><code>no-cache</code></td><td>Được lưu, nhưng <em>phải hỏi lại</em> server trước mỗi lần dùng. Tên dễ gây hiểu nhầm: nó không có nghĩa là “không lưu”</td></tr>
+          <tr><td><code>no-store</code></td><td>Không được lưu ở bất kỳ đâu</td></tr>
+          <tr><td><code>private</code> / <code>public</code></td><td>Chỉ trình duyệt của người dùng được lưu / cache dùng chung cũng được lưu</td></tr>
+          <tr><td><code>immutable</code></td><td>Nội dung không bao giờ đổi trong thời gian <code>max-age</code>; trình duyệt không cần hỏi lại kể cả khi người dùng tải lại trang</td></tr>
+        </tbody>
+      </table>
+      <p>Khi hỏi lại, trình duyệt gửi <code>If-None-Match</code> kèm ETag đã có. Nếu nội dung không đổi, server trả <code>304 Not Modified</code> không có body, tiết kiệm băng thông nhưng vẫn tốn 1 RTT.</p>
+      <aside class="callout" data-kind="practice">
+        <p><b>Chiến lược cache cho SPA</b>, giải quyết người dùng thứ ba ở phần mở đầu và một phần vấn đề lệch phiên bản ở Chương 1.4:</p>
+        <ul>
+          <li>File JS và CSS có mã băm trong tên (<code>index-3f9a1c.js</code>): <code>Cache-Control: public, max-age=31536000, immutable</code>. Nội dung đổi thì tên đổi, nên cache vĩnh viễn là an toàn.</li>
+          <li><code>index.html</code>: <code>Cache-Control: no-cache</code>. Luôn hỏi lại, để sau mỗi deploy trình duyệt nhận được bản mới trỏ tới file JS mới.</li>
+          <li>Phản hồi API chứa dữ liệu của người dùng: <code>Cache-Control: no-store</code> (hoặc ít nhất <code>private</code>), để không cache trung gian nào lưu dữ liệu của người này rồi trả cho người khác. Chương 4.16 sẽ phân tích lỗi cache nhầm dữ liệu riêng trên CDN.</li>
+        </ul>
+      </aside>
+    </div>
+
+    <!-- 3.8 -->
+    <div class="concept">
+      <h3>3.8 Streaming phản hồi và Server-Sent Events</h3>
+      <p>Một câu trả lời của LLM mất vài giây tới vài chục giây để sinh xong, nhưng token đầu tiên thường có sau vài trăm mili giây (<a href="c05.html">Chương 1.5</a>). Nếu chờ sinh xong rồi mới trả, người dùng nhìn màn hình trống suốt thời gian đó. Nếu gửi dần từng phần, họ bắt đầu đọc gần như ngay lập tức.
+        Tổng thời gian không đổi, nhưng thời gian <em>cảm nhận</em> giảm mạnh.</p>
+      <aside class="callout" data-kind="term" data-term="Server-Sent Events (SSE)" data-vi="Sự kiện do server gửi">
+        <p><strong>Server-Sent Events (SSE)</strong> — định dạng và cơ chế, được đặc tả trong HTML Living Standard, để server gửi một chuỗi sự kiện tới client qua một phản hồi HTTP kéo dài, với <code>Content-Type: text/event-stream</code>. Mỗi sự kiện gồm các dòng <code>event:</code>, <code>data:</code>, <code>id:</code>, và kết thúc bằng một dòng trống.</p>
+      </aside>
+      <pre><code>event: token
+data: {"text":"Theo"}
+
+event: token
+data: {"text":" quy định"}
+
+event: citation
+data: {"documentId":"d_41","page":3}
+
+event: done
+data: {"messageId":"m_7c1"}
+</code></pre>
+      <p>Các API của những nhà cung cấp LLM lớn đều stream câu trả lời theo định dạng SSE. Vì vậy, trong EAP, chuỗi streaming gồm hai đoạn: nhà cung cấp stream tới API của EAP, và API stream tiếp tới trình duyệt. API không chỉ chuyển tiếp nguyên văn. Nó kiểm tra quyền trước khi bắt đầu, thêm sự kiện trích dẫn, đếm token cho quota, và lưu câu trả lời hoàn chỉnh vào lịch sử hội thoại khi kết thúc.</p>
+
+      <h4>Phía client: EventSource hay fetch?</h4>
+      <p>Trình duyệt có API <code>EventSource</code> để nhận SSE, kèm tự động kết nối lại và gửi header <code>Last-Event-ID</code> để server biết đã gửi tới đâu. Nhưng <code>EventSource</code> chỉ gửi được request GET, không có body và không đặt được header tùy chỉnh. Gửi câu hỏi cần POST kèm nội dung, nên giao diện chat thường dùng <code>fetch</code> và đọc body như một stream:</p>
+      <pre><code>const res = await fetch(`/api/v1/conversations/${id}/messages`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
+  body: JSON.stringify({ content: question }),
+  signal: abortController.signal, // người dùng bấm "Dừng" → hủy request
+});
+const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+let buffer = "";
+for (;;) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  buffer += value; // dữ liệu đến theo từng mảnh bất kỳ, không theo ranh giới sự kiện
+  let end;
+  while ((end = buffer.indexOf("\n\n")) &gt;= 0) { // một sự kiện kết thúc bằng dòng trống
+    handleEvent(parseSseEvent(buffer.slice(0, end)));
+    buffer = buffer.slice(end + 2);
+  }
+}</code></pre>
+      <p>Vòng lặp tách sự kiện là hệ quả trực tiếp của việc TCP là luồng byte: một lần <code>read()</code> có thể trả về nửa sự kiện, hoặc ba sự kiện dính nhau.</p>
+
+      <h4>Phía server và các chặng ở giữa</h4>
+      <pre><code>app.post("/api/v1/conversations/:id/messages", requireAuth, async (req, res) =&gt; {
+  const input = parseMessageInput(req.body); // kiểm tra trước khi mở stream
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Accel-Buffering", "no"); // báo Nginx không gom phản hồi này
+  res.flushHeaders();
+
+  const abort = new AbortController();
+  res.on("close", () =&gt; { if (!res.writableEnded) abort.abort(); }); // client ngắt giữa chừng
+  const heartbeat = setInterval(() =&gt; res.write(": ping\n\n"), 15_000); // dòng chú thích, client bỏ qua
+
+  try {
+    for await (const ev of chatService.answer(req.session.user, req.params.id, input, abort.signal)) {
+      res.write(`event: ${ev.type}\ndata: ${JSON.stringify(ev.data)}\n\n`);
+    }
+  } catch (err) {
+    if (!abort.signal.aborted) {
+      res.write(`event: error\ndata: ${JSON.stringify({ code: "answer_failed" })}\n\n`);
+    }
+  } finally {
+    clearInterval(heartbeat);
+    res.end();
+  }
+});</code></pre>
+      <aside class="callout" data-kind="principle">
+        <p><b>Một stream chỉ nhanh bằng chặng chậm nhất của nó, và chỉ cần một chặng gom dữ liệu là mất tác dụng.</b> Mọi thành phần giữa nguồn và trình duyệt phải chuyển dữ liệu đi ngay khi nhận:</p>
+        <ul>
+          <li><b>Reverse proxy:</b> Nginx mặc định gom phản hồi từ upstream (<code>proxy_buffering on</code>). Tắt cho riêng các phản hồi stream bằng header <code>X-Accel-Buffering: no</code> từ ứng dụng, hoặc tắt trong <code>location</code> dành cho stream.</li>
+          <li><b>Timeout:</b> <code>proxy_read_timeout</code> của Nginx tính <em>giữa hai lần đọc</em>, không phải cho toàn bộ phản hồi. Một câu trả lời dài 2 phút vẫn chạy được nếu dữ liệu đến đều. Nhưng nếu LLM “suy nghĩ” lâu trước token đầu tiên, khoảng lặng có thể vượt timeout. Dòng heartbeat (<code>: ping</code>) giữ cho kết nối không im lặng quá lâu, kể cả qua các proxy và NAT có timeout cho kết nối rảnh.</li>
+          <li><b>Nén:</b> middleware nén có thể gom dữ liệu để nén hiệu quả hơn. Phải tắt nén hoặc đảm bảo nó đẩy dữ liệu đi sau mỗi sự kiện.</li>
+          <li><b>Proxy của mạng doanh nghiệp:</b> nằm ngoài tầm kiểm soát. Đây là người dùng thứ hai ở phần mở đầu. Phía client cần chịu được việc nhận cả câu trả lời cùng lúc. HTTPS giúp phần nào, vì proxy không đọc được nội dung, trừ khi doanh nghiệp giải mã TLS tại proxy.</li>
+        </ul>
+        <p><b>Ngoại lệ:</b> không có. Đây là yêu cầu cho mọi chặng.</p>
+      </aside>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Hủy phải đi hết chuỗi.</b> Khi người dùng đóng tab hoặc bấm “Dừng”, trình duyệt đóng kết nối. Nginx đóng kết nối tới upstream. Node.js phát sự kiện <code>close</code>. Nếu API không hủy lời gọi tới nhà cung cấp LLM, model vẫn tiếp tục sinh token và tính tiền cho một câu trả lời không ai đọc.
+          Truyền <code>AbortSignal</code> xuống tới client gọi LLM là một quyết định có tác động trực tiếp tới chi phí, ràng buộc lớn nhất của EAP (Chương 8.22).</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 Toàn bộ một request gửi câu hỏi trên kết nối mới</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  autonumber
+  participant B as Trình duyệt
+  participant D as DNS resolver
+  participant N as Nginx
+  participant A as Node.js API
+  participant L as Nhà cung cấp LLM
+  B->>D: app.eap.example là IP nào?
+  D-->>B: 198.51.100.20
+  B->>N: TCP SYN
+  N-->>B: SYN-ACK
+  B->>N: ACK, rồi TLS ClientHello
+  N-->>B: TLS ServerHello, chứng chỉ, Finished
+  B->>N: TLS Finished, rồi POST .../messages
+  N->>A: Chuyển tiếp qua loopback
+  A->>L: Gọi model, stream (kết nối đã nóng)
+  L-->>A: token đầu tiên
+  A-->>N: event token
+  N-->>B: event token (byte đầu tiên)
+  L-->>A: các token tiếp theo
+  A-->>N: event token, citation, done
+  N-->>B: event token, citation, done
+      </pre>
+      <figcaption>Bước 1–6 (DNS, TCP, TLS) là chi phí của kết nối mới. Từ bước 7, request được gửi, và thời gian chủ yếu do server và nhà cung cấp LLM quyết định.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Với RTT 40 ms, bước 3–6 (TCP và TLS) tốn khoảng 80 ms trước cả khi request được gửi đi, và chính request (bước 7 tới bước 12) tốn thêm ít nhất 1 RTT. Nếu trình duyệt đã có kết nối mở tới <code>app.eap.example</code> (người dùng vừa tải trang), bước 1–6 không cần, và request đi ngay. Nhà cung cấp LLM thường chiếm phần lớn thời gian tới token đầu tiên, nhưng phần mạng phía người dùng vẫn đáng kể khi RTT lớn, như người dùng ở xa máy chủ hoặc dùng mạng di động.
+      Bước 9 ghi “kết nối đã nóng”: API giữ kết nối tới nhà cung cấp LLM, nên mỗi câu hỏi không phải trả thêm DNS, TCP và TLS tới một máy chủ có thể ở châu lục khác.</p>
+
+    <h3>4.2 Phân giải DNS khi chưa có cache</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  participant B as Trình duyệt và hệ điều hành
+  participant R as Recursive resolver
+  participant Root as Root server
+  participant T as Máy chủ TLD .example
+  participant Auth as Authoritative của eap.example
+  B->>R: app.eap.example là IP nào?
+  Note over R: không có trong cache
+  R->>Root: app.eap.example?
+  Root-->>R: hãy hỏi máy chủ của .example
+  R->>T: app.eap.example?
+  T-->>R: hãy hỏi máy chủ của eap.example
+  R->>Auth: app.eap.example?
+  Auth-->>R: A 198.51.100.20, TTL 300
+  R-->>B: 198.51.100.20
+  Note over B,R: cả hai lưu kết quả trong tối đa 300 giây
+      </pre>
+      <figcaption>Trường hợp xấu nhất: resolver phải đi từ gốc cây. Trong thực tế, resolver gần như luôn có sẵn thông tin về root và TLD trong cache, nên thường chỉ cần hỏi máy chủ authoritative.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Sơ đồ cho thấy vì sao DNS vừa nhanh vừa chậm thay đổi: hầu hết truy vấn được trả lời từ cache ở một trong các mức, và cùng một cache đó giữ bản ghi cũ cho tới khi TTL hết. Máy chủ authoritative là nơi duy nhất bạn thay đổi được. Mọi cache phía sau chỉ cập nhật theo nhịp TTL.</p>
+
+    <h3>4.3 Chuỗi chứng chỉ</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  ROOT["CA gốc<br/>có sẵn trong trust store của hệ điều hành và trình duyệt"] -- "ký" --> INT["CA trung gian"]
+  INT -- "ký" --> LEAF["Chứng chỉ của app.eap.example<br/>khóa công khai · tên miền · thời hạn"]
+  SRV["Nginx gửi trong bắt tay TLS<br/>chứng chỉ lá + chứng chỉ trung gian"] -.-> LEAF
+  SRV -.-> INT
+  CL["Client kiểm tra<br/>chữ ký từng mắt xích · tên miền · thời hạn"] -.-> ROOT
+  classDef trust fill:#e3f1e6,stroke:#2f7a45,color:#1d2026
+  class ROOT trust
+      </pre>
+      <figcaption>Server gửi hai mắt xích dưới. Client tự có mắt xích trên cùng. Thiếu mắt xích giữa là lỗi “trình duyệt chạy, tích hợp thì lỗi” kinh điển.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Tin cậy đi từ trên xuống: client tin CA gốc vì nó nằm trong trust store, tin CA trung gian vì CA gốc đã ký, tin chứng chỉ lá vì CA trung gian đã ký. Điều này có hai hệ quả vận hành. Thứ nhất, nếu trust store của thiết bị quá cũ (không có CA gốc mới), thiết bị sẽ không tin chứng chỉ dù chứng chỉ hoàn toàn hợp lệ (Ví dụ 4).
+      Thứ hai, “thời hạn” được kiểm tra theo đồng hồ của <em>client</em>, nên một thiết bị có đồng hồ sai cũng thấy chứng chỉ không hợp lệ.</p>
+
+    <h3>4.4 HTTP/1.1, HTTP/2, HTTP/3 trên các tầng</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  subgraph H1["HTTP/1.1"]
+    direction TB
+    a1["HTTP/1.1<br/>văn bản · một request<br/>tại một thời điểm"] --> a2["TLS"] --> a3["TCP"] --> a4["IP"]
+  end
+  subgraph H2["HTTP/2"]
+    direction TB
+    b1["HTTP/2<br/>frame nhị phân<br/>nhiều stream"] --> b2["TLS"] --> b3["TCP<br/>mất gói chặn mọi stream"] --> b4["IP"]
+  end
+  subgraph H3["HTTP/3"]
+    direction TB
+    c1["HTTP/3<br/>frame · nhiều stream"] --> c2["QUIC<br/>stream độc lập<br/>TLS 1.3 tích hợp"] --> c3["UDP"] --> c4["IP"]
+  end
+  H1 ~~~ H2 ~~~ H3
+      </pre>
+      <figcaption>Ngữ nghĩa HTTP không đổi giữa ba phiên bản. Thay đổi nằm ở cách đóng khung và ở tầng giao vận bên dưới.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> HTTP/2 giải quyết việc phải chờ ở tầng HTTP bằng cách xen kẽ nhiều stream trên một kết nối, nhưng mọi stream vẫn chung một luồng byte TCP, nên một gói mất vẫn làm tất cả phải chờ. HTTP/3 giải quyết tận gốc bằng cách thay TCP bằng QUIC, nơi mỗi stream được đảm bảo thứ tự riêng.
+      Đây là ví dụ của nguyên lý phân tầng ở Chương 1.5 theo cả hai chiều: thay tầng dưới mà không đổi ngữ nghĩa tầng trên, nhưng giới hạn của tầng dưới vẫn lộ lên tầng trên.</p>
+
+    <h3>4.5 Preflight của CORS</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  participant P as Trang help.acme.example
+  participant B as Trình duyệt
+  participant API as app.eap.example
+  P->>B: fetch POST /api/v1/public/questions
+  B->>API: OPTIONS preflight, xin phép POST + JSON
+  API-->>B: 204, cho phép origin này, Max-Age 600
+  B->>API: POST (request thật), kèm Origin
+  API-->>B: 200, Allow-Origin khớp
+  B-->>P: Cho JavaScript đọc phản hồi
+  Note over B: header không khớp thì chặn đọc
+      </pre>
+      <figcaption>Cổng trợ giúp công khai của một tenant (bài tập Chương 1.4) gọi API của EAP từ một origin khác. Preflight thêm một round trip, nhưng được cache theo <code>Max-Age</code>.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Trình duyệt, không phải server, là bên thực thi. Server chỉ <em>tuyên bố</em> chính sách qua header. Một kẻ tấn công dùng curl sẽ bỏ qua toàn bộ quá trình này. Vì vậy endpoint công khai vẫn cần giới hạn tần suất và mọi kiểm tra đã thiết kế ở Chương 1.4.
+      Preflight cũng có chi phí hiệu năng: thêm một round trip cho request đầu tiên. Đó là thêm một lý do để giữ SPA và API cùng origin khi có thể.</p>
+
+    <h3>4.6 Chuỗi streaming câu trả lời và chuỗi hủy</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  LLM["Nhà cung cấp LLM<br/>stream SSE"] -- "token" --> API["Node.js API<br/>kiểm tra quyền · đếm token<br/>thêm trích dẫn · lưu lịch sử"]
+  API -- "text/event-stream<br/>X-Accel-Buffering: no" --> NG["Nginx<br/>không gom phản hồi"]
+  NG -- "HTTP/2 DATA frame" --> BR["Trình duyệt<br/>fetch + ReadableStream"]
+  BR -. "đóng tab hoặc bấm Dừng" .-> NG
+  NG -. "đóng kết nối upstream" .-> API
+  API -. "AbortSignal hủy lời gọi" .-> LLM
+  classDef cost fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  class LLM cost
+      </pre>
+      <figcaption>Nét liền: dữ liệu đi tới người dùng, mỗi chặng phải chuyển tiếp ngay. Nét đứt: tín hiệu hủy đi ngược lại, mỗi chặng phải truyền tiếp, nếu không thì LLM vẫn sinh token và tính tiền.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Chuỗi xuôi và chuỗi ngược có cùng tính chất: <b>chỉ cần một mắt xích không làm đúng là cả chuỗi mất tác dụng</b>. Một chặng gom dữ liệu thì không còn streaming. Một chặng không truyền tín hiệu hủy thì vẫn tốn tiền. Khi kiểm thử streaming, phải kiểm thử qua đúng các chặng của production (Nginx, nén, load balancer), không chỉ gọi thẳng vào Node.js. Bài tập của chương được xây quanh ý này.</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — Truy vết request “gửi câu hỏi tới chatbot” của EAP</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> Sau khi bật streaming, đội EAP cần một quy trình chuẩn để đo và chẩn đoán độ trễ của luồng hỏi đáp, dùng hai công cụ có sẵn: DevTools của trình duyệt và curl.</p>
+    </aside>
+    <p><b>Bước 1 — Đo các mốc thời gian bằng curl.</b> Biến <code>--write-out</code> của curl cho các mốc tính từ lúc bắt đầu:</p>
+    <pre><code>$ curl -o /dev/null -s -w "dns=%{time_namelookup} tcp=%{time_connect} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total}\n" \
+    https://app.eap.example/api/v1/health
+dns=0.012 tcp=0.053 tls=0.095 ttfb=0.140 total=0.141</code></pre>
+    <p>(Số liệu minh họa với RTT khoảng 40 ms.) Đọc theo hiệu số: DNS 12 ms; TCP 53 − 12 = 41 ms, tức 1 RTT; TLS 95 − 53 = 42 ms, tức 1 RTT, đúng với TLS 1.3; từ lúc gửi request tới byte đầu tiên 140 − 95 = 45 ms, tức 1 RTT cộng vài ms xử lý. Endpoint health không làm gì, nên đây là “chi phí sàn” của một request trên kết nối mới.</p>
+    <p><b>Bước 2 — Xem toàn bộ cuộc trao đổi.</b> <code>-v</code> in chi tiết kết nối và header. <code>-N</code> tắt bộ đệm đầu ra của curl để thấy sự kiện đến theo thời gian thực:</p>
+    <pre><code>$ curl -v -N https://app.eap.example/api/v1/conversations/c_8f2a/messages \
+    -H "Content-Type: application/json" -H "Accept: text/event-stream" \
+    -b "sid=..." -d '{"content":"Nhân viên thử việc có được nghỉ phép năm không?"}'
+*   Trying 198.51.100.20:443...
+* Connected to app.eap.example (198.51.100.20) port 443
+* ALPN: curl offers h2,http/1.1
+* TLSv1.3 (OUT), TLS handshake, Client hello (1):
+* TLSv1.3 (IN), TLS handshake, Server hello (2):
+* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384
+* Server certificate:
+*  subject: CN=app.eap.example
+*  expire date: ...
+* ALPN: server accepted h2
+&gt; POST /api/v1/conversations/c_8f2a/messages HTTP/2
+&gt; Host: app.eap.example
+&gt; Content-Type: application/json
+&gt; Accept: text/event-stream
+&lt; HTTP/2 200
+&lt; content-type: text/event-stream
+&lt; cache-control: no-store
+&lt;
+event: token
+data: {"text":"Theo"}
+
+event: token
+data: {"text":" quy định"}
+...</code></pre>
+    <p>(Kết quả rút gọn, minh họa.) Những gì đọc được: phiên bản TLS và bộ mã hóa; chứng chỉ và hạn của nó; giao thức được thương lượng qua ALPN (<code>h2</code> nghĩa là HTTP/2); header gửi đi (<code>&gt;</code>) và nhận về (<code>&lt;</code>); và các sự kiện đến dần, không phải một cục.</p>
+    <p><b>Bước 3 — DevTools.</b> Tab Network, chọn request, mục Timing hiển thị các pha: Queueing và Stalled (request phải chờ trong trình duyệt, ví dụ do giới hạn kết nối của HTTP/1.1), DNS Lookup, Initial connection, SSL, Waiting for server response (gần với TTFB), Content Download. Với request stream, Content Download kéo dài suốt thời gian sinh câu trả lời. Cột Protocol cho biết <code>h2</code> hay <code>h3</code>.</p>
+    <p><b>Bước 4 — So sánh qua từng chặng.</b> Chạy lại lệnh ở bước 2 ngay trên máy chủ, gọi thẳng vào <code>http://127.0.0.1:3000</code> (bỏ qua Nginx). Nếu gọi thẳng thì sự kiện đến dần, còn qua Nginx thì đến một cục, lỗi nằm ở cấu hình buffering của Nginx. Đây là cây chẩn đoán của Chương 1.5 áp dụng cho streaming: xác định dữ liệu đã đi tới đâu mà vẫn đúng.</p>
+    <p><b>Kết quả.</b> Đội lưu ba lệnh này trong tài liệu vận hành và đặt mục tiêu đo được: thời gian tới sự kiện token đầu tiên, đo từ phía client, theo phân vị p95 (Chương 4.3). Đây là chỉ số phản ánh trải nghiệm thật, thay vì tổng thời gian.</p>
+
+    <h3>Ví dụ 2 — E-commerce: chuyển hạ tầng mà không mất người dùng</h3>
+    <p><b>Bối cảnh.</b> Một trang thương mại điện tử chuyển từ máy chủ cũ (<code>203.0.113.5</code>) sang hạ tầng mới (<code>198.51.100.40</code>). Bản ghi A của <code>shop.example</code> có TTL 86.400 giây.</p>
+    <p><b>Vấn đề.</b> Nếu đổi bản ghi rồi tắt máy chủ cũ ngay, các resolver đã cache bản ghi cũ sẽ tiếp tục đưa khách hàng tới máy chủ đã tắt trong tối đa một ngày, có khi lâu hơn.</p>
+    <p><b>Kế hoạch:</b></p>
+    <ol>
+      <li><b>Hai ngày trước:</b> hạ TTL xuống 300 giây. Phải đợi ít nhất bằng TTL <em>cũ</em> (một ngày) để mọi cache đã lấy bản ghi với TTL mới.</li>
+      <li><b>Chuẩn bị máy chủ mới:</b> chứng chỉ TLS cho <code>shop.example</code> phải có sẵn trên máy mới <em>trước</em> khi đổi DNS. Nếu cấp chứng chỉ bằng HTTP-01, cần một phương án khác (xác minh bằng DNS-01, hoặc chép chứng chỉ hiện có), vì lúc đó tên miền vẫn trỏ về máy cũ.</li>
+      <li><b>Đổi bản ghi A.</b> Trong khoảng 5 phút, phần lớn người dùng chuyển sang máy mới.</li>
+      <li><b>Giữ máy cũ hoạt động</b> thêm một khoảng an toàn, cấu hình nó chuyển tiếp mọi request sang máy mới, để những client giữ cache lâu hơn TTL vẫn được phục vụ. Theo dõi lưu lượng còn tới máy cũ để biết khi nào an toàn để tắt.</li>
+      <li><b>Nâng TTL trở lại</b> sau khi ổn định.</li>
+    </ol>
+    <p><b>Bài học.</b> TTL là một quyết định về sự đánh đổi giữa hiệu năng (ít truy vấn DNS) và khả năng thay đổi nhanh. Nó phải được lên kế hoạch <em>trước</em> khi cần thay đổi, đúng tinh thần “quyết định cần chuẩn bị sớm” của Chương 1.2.</p>
+
+    <h3>Ví dụ 3 — Hệ thống xác thực: lỗi CORS phản chiếu origin</h3>
+    <p><b>Bối cảnh.</b> Một công ty có frontend ở <code>https://app.company-a.example</code> và API ở <code>https://api.company-b.example</code>, hai site khác nhau. Để cookie session được gửi trong các request từ frontend tới API, cookie phải đặt <code>SameSite=None; Secure</code>, và API phải bật CORS với credentials.</p>
+    <p><b>Vấn đề.</b> Một developer gặp lỗi CORS khi thêm môi trường staging, và “sửa” bằng cách cho API trả về đúng origin mà request gửi tới:</p>
+    <pre><code>// SAI: cho phép mọi origin đọc phản hồi kèm cookie của người dùng
+res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+res.setHeader("Access-Control-Allow-Credentials", "true");</code></pre>
+    <p>Bây giờ, nếu một người dùng đang đăng nhập truy cập trang của kẻ tấn công, JavaScript trên trang đó gọi được API bằng cookie của người dùng, <em>và đọc được</em> phản hồi: hồ sơ cá nhân, dữ liệu nội bộ. Cấu hình này vô hiệu hóa hoàn toàn chính sách cùng nguồn gốc cho API.</p>
+    <pre><code>// ĐÚNG: danh sách origin được phép, là cấu hình theo môi trường (Chương 1.3)
+const allowed = new Set(config.corsAllowedOrigins);
+const origin = req.headers.origin;
+if (origin &amp;&amp; allowed.has(origin)) {
+  res.setHeader("Access-Control-Allow-Origin", origin);
+  res.setHeader("Access-Control-Allow-Credentials", "true");
+  res.setHeader("Vary", "Origin"); // cache không được dùng chung phản hồi giữa các origin
+}</code></pre>
+    <p><b>Bài học.</b> Cấu hình CORS là một phần của ranh giới tin cậy. Thiết kế khác site còn một vấn đề nữa: với trang <code>app.company-a.example</code>, cookie của <code>api.company-b.example</code> là cookie bên thứ ba. Safari chặn loại cookie này theo mặc định, và các trình duyệt khác cũng hạn chế nó theo những cách khác nhau, nên đăng nhập có thể hỏng trên một số trình duyệt dù CORS đúng. Thiết kế tốt hơn nữa là tránh hẳn tình huống này: đặt frontend và API dưới cùng một origin sau reverse proxy, như EAP. Khi đó không cần CORS, không cần <code>SameSite=None</code>, và cả một nhóm lỗ hổng biến mất.</p>
+
+    <h3>Ví dụ 4 — Floor Map kiosk: chứng chỉ hợp lệ, kiosk vẫn báo lỗi</h3>
+    <p><b>Bối cảnh.</b> Kiosk đồng bộ dữ liệu qua HTTPS (Chương 1.5). Sau một đợt mất điện kéo dài ở trung tâm thương mại, 6 trong 40 kiosk không đồng bộ được nữa và báo lỗi chứng chỉ, dù server không thay đổi gì.</p>
+    <p><b>Phân tích.</b> Các kiosk này có pin đồng hồ phần cứng đã hỏng. Sau khi mất điện, đồng hồ quay về một ngày trong quá khứ, trước ngày bắt đầu hiệu lực của chứng chỉ server. Với kiosk, chứng chỉ “chưa có hiệu lực”. Mạng của trung tâm lại chặn giao thức đồng bộ thời gian NTP ra ngoài, nên đồng hồ không tự sửa được.</p>
+    <p><b>Một rủi ro cùng họ:</b> trust store của thiết bị dùng lâu năm. Tháng 9/2021, chứng chỉ gốc DST Root CA X3, vốn được Let's Encrypt dùng để ký chéo cho tương thích với thiết bị cũ, hết hạn. Nhiều thiết bị và hệ thống cũ, không cập nhật trust store, bắt đầu từ chối các trang dùng chứng chỉ Let's Encrypt, dù các trang đó không thay đổi gì.</p>
+    <p><b>Thiết kế rút ra cho thiết bị đặt tại hiện trường:</b> đồng bộ thời gian là yêu cầu bắt buộc, cần làm rõ với bộ phận IT của trung tâm (cho phép NTP, hoặc dùng nguồn thời gian qua HTTPS); giám sát độ lệch đồng hồ của từng kiosk; có quy trình cập nhật trust store của hệ điều hành kiosk; dữ liệu cục bộ giúp kiosk vẫn chạy trong lúc chờ khắc phục (thiết kế offline từ Chương 1.2).</p>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Đánh giá cách EAP truyền câu trả lời: <b>streaming qua SSE trên HTTP thông thường</b> (đọc bằng <code>fetch</code>), so với trả câu trả lời hoàn chỉnh trong một phản hồi.</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Thời gian cảm nhận giảm từ vài giây xuống dưới một giây.</li>
+          <li>Dùng HTTP thông thường: đi qua mọi proxy, load balancer và công cụ HTTP; tận dụng xác thực bằng cookie sẵn có.</li>
+          <li>Định dạng văn bản đơn giản, đọc được bằng curl, dễ chẩn đoán.</li>
+          <li>Có thể gửi nhiều loại sự kiện (token, trích dẫn, lỗi, hoàn tất) trên cùng một luồng.</li>
+          <li>Người dùng có thể dừng sớm, tiết kiệm chi phí LLM.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Mọi chặng phải được cấu hình để không gom dữ liệu. Một chặng sai là mất tác dụng.</li>
+          <li>Status code đã gửi là 200 trước khi biết câu trả lời có thành công không. Lỗi giữa chừng phải được báo bằng sự kiện riêng.</li>
+          <li>Mỗi câu hỏi giữ một kết nối mở trong nhiều giây, làm tăng số kết nối đồng thời.</li>
+          <li>Kiểm thử phức tạp hơn: phải kiểm thử qua đúng các chặng của production.</li>
+          <li>Phải tự xử lý mất kết nối giữa chừng (<code>fetch</code> không tự kết nối lại như <code>EventSource</code>).</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>Không giúp gì nếu thời gian tới token đầu tiên đã rất dài. Khi đó cần tối ưu phần trước khi sinh (truy xuất tài liệu, kích thước prompt), không phải phần truyền.</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Thấp ở server, trung bình ở client (vòng lặp đọc và tách sự kiện, xử lý hủy).</td></tr>
+        <tr><td>Độ phức tạp</td><td>Phần lớn độ phức tạp nằm ở cấu hình các chặng và xử lý lỗi giữa chừng.</td></tr>
+        <tr><td>Khả năng mở rộng quy mô</td><td>Số kết nối đồng thời tăng theo số câu hỏi đang được trả lời. Với Node.js (event loop), giữ nhiều kết nối rảnh không đắt (Chương 1.10).</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Tốt nếu định dạng sự kiện được định nghĩa rõ trong hợp đồng API (Chương 1.7).</td></tr>
+        <tr><td>Khi nào không cần streaming</td><td>Phản hồi ngắn (dưới khoảng một giây); client không phải người (tích hợp hệ thống, job chạy nền) chỉ cần kết quả cuối.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 Cơ chế nhận câu trả lời stream ở trình duyệt</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th><code>EventSource</code></th><th><code>fetch</code> + ReadableStream</th><th>WebSocket</th></tr></thead>
+      <tbody>
+        <tr><td>Method và body</td><td>Chỉ GET, không body</td><td>Mọi method, có body</td><td>Thông điệp tùy ý sau khi kết nối</td></tr>
+        <tr><td>Header tùy chỉnh</td><td>Không</td><td>Có</td><td>Chỉ khi bắt tay, hạn chế</td></tr>
+        <tr><td>Tự kết nối lại</td><td>Có, kèm <code>Last-Event-ID</code></td><td>Tự viết</td><td>Tự viết</td></tr>
+        <tr><td>Hạ tầng</td><td>HTTP thường</td><td>HTTP thường</td><td>Cần proxy hỗ trợ nâng cấp kết nối và kết nối dài</td></tr>
+        <tr><td>Phù hợp khi</td><td>Kênh thông báo một chiều, mở một lần và nghe lâu</td><td>Mỗi câu hỏi một stream, như chat với LLM</td><td>Tương tác hai chiều liên tục</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="context">
+      <p>Một mẫu khác cũng phổ biến: POST câu hỏi để tạo message và nhận ID, rồi mở <code>EventSource</code> bằng GET tới <code>/messages/{id}/stream</code>. Mẫu này cho phép kết nối lại và tiếp tục nhờ <code>Last-Event-ID</code>, nhưng server phải lưu các sự kiện đã sinh để gửi lại, và tốn thêm một request. EAP v0.1 chọn một POST trả stream vì đơn giản hơn, và chấp nhận rằng mất kết nối giữa chừng thì người dùng hỏi lại.</p>
+    </aside>
+
+    <h3>7.2 Cùng origin hay khác origin cho SPA và API</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Cùng origin (sau một reverse proxy)</th><th>Khác origin</th></tr></thead>
+      <tbody>
+        <tr><td>CORS</td><td>Không cần</td><td>Bắt buộc, phải cấu hình đúng</td></tr>
+        <tr><td>Preflight</td><td>Không có</td><td>Thêm round trip cho request không đơn giản (giảm nhờ <code>Max-Age</code>)</td></tr>
+        <tr><td>Cookie</td><td><code>SameSite=Lax</code> hoặc <code>Strict</code> dùng được</td><td>Khác site thì cần <code>SameSite=None</code>, tăng rủi ro CSRF</td></tr>
+        <tr><td>Triển khai độc lập</td><td>Cần chung reverse proxy hoặc CDN</td><td>Hoàn toàn độc lập</td></tr>
+        <tr><td>Phù hợp khi</td><td>Một sản phẩm, một đội, như EAP</td><td>API công khai dùng bởi nhiều frontend của nhiều bên</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.3 TTL của DNS</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>TTL ngắn (vài phút)</th><th>TTL dài (hàng giờ, ngày)</th></tr></thead>
+      <tbody>
+        <tr><td>Tốc độ áp dụng thay đổi</td><td>Nhanh</td><td>Chậm</td></tr>
+        <tr><td>Số truy vấn tới máy chủ authoritative</td><td>Nhiều hơn</td><td>Ít</td></tr>
+        <tr><td>Độ trễ phân giải cho người dùng</td><td>Hụt cache thường xuyên hơn</td><td>Gần như luôn trúng cache</td></tr>
+        <tr><td>Chịu được sự cố của nhà cung cấp DNS</td><td>Kém: cache hết hạn nhanh</td><td>Tốt hơn: cache giữ được lâu</td></tr>
+        <tr><td>Phù hợp khi</td><td>Sắp chuyển hạ tầng; cần chuyển đổi dự phòng bằng DNS</td><td>Bản ghi ổn định lâu dài</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: Gia hạn chứng chỉ thủ công</h3>
+    <p><b>Biểu hiện:</b> chứng chỉ được cài tay, nhắc lịch gia hạn trong lịch cá nhân của một người. <b>Vì sao sai:</b> người rời đội, lịch bị bỏ qua, thời hạn chứng chỉ ngày càng ngắn. <b>Hậu quả:</b> toàn bộ dịch vụ ngừng, với lỗi chứng chỉ mà người dùng không vượt qua được.
+      <b>Cách tránh:</b> ACME tự động; cảnh báo khi còn dưới một số ngày nhất định; kiểm tra chứng chỉ trong giám sát.</p>
+
+    <h3>Sai lầm 2: Cấu hình CORS bằng cách phản chiếu origin hoặc dùng <code>*</code> một cách tùy tiện</h3>
+    <p><b>Biểu hiện:</b> “lỗi CORS thì cho phép tất cả”. <b>Vì sao sai:</b> với credentials, phản chiếu origin cho phép mọi trang đọc dữ liệu của người dùng đã đăng nhập. <b>Hậu quả:</b> rò rỉ dữ liệu xuyên trang (Ví dụ 3).
+      <b>Cách tránh:</b> danh sách origin cụ thể trong cấu hình; ưu tiên cùng origin; thêm <code>Vary: Origin</code>.</p>
+
+    <h3>Sai lầm 3: Dùng GET cho hành động thay đổi dữ liệu</h3>
+    <p><b>Biểu hiện:</b> <code>GET /api/documents/42/delete</code>, hoặc link email “bấm để hủy đăng ký” bằng GET thực hiện ngay. <b>Vì sao sai:</b> GET được coi là an toàn, nên bị prefetch, crawler, trình quét link trong email gọi tự động. <b>Hậu quả:</b> dữ liệu bị thay đổi mà không ai bấm.
+      <b>Cách tránh:</b> hành động thay đổi dùng POST, PUT, PATCH, DELETE. Link trong email mở trang xác nhận, rồi trang đó gửi POST.</p>
+
+    <h3>Sai lầm 4: Cache <code>index.html</code> của SPA</h3>
+    <p><b>Biểu hiện:</b> cấu hình chung <code>max-age</code> dài cho mọi file tĩnh. <b>Vì sao sai:</b> <code>index.html</code> là điểm vào trỏ tới các file có mã băm. Cache nó là giữ người dùng ở phiên bản cũ. <b>Hậu quả:</b> người dùng không thấy bản mới sau deploy (người dùng thứ ba ở phần mở đầu).
+      <b>Cách tránh:</b> <code>no-cache</code> cho <code>index.html</code>, <code>immutable</code> cho file có mã băm.</p>
+
+    <h3>Sai lầm 5: Kiểm thử streaming mà không qua các chặng của production</h3>
+    <p><b>Biểu hiện:</b> streaming chạy tốt khi gọi thẳng vào Node.js trên máy cá nhân, nhưng trên staging thì dữ liệu đến một cục. <b>Vì sao sai:</b> proxy, nén, load balancer mặc định gom dữ liệu. <b>Hậu quả:</b> tính năng chính hỏng mà không ai phát hiện trước khi phát hành.
+      <b>Cách tránh:</b> test streaming đầu-cuối qua đúng các chặng; đưa <code>X-Accel-Buffering: no</code> và cấu hình proxy vào repository.</p>
+
+    <h3>Sai lầm 6: Không hủy lời gọi LLM khi client ngắt kết nối</h3>
+    <p><b>Biểu hiện:</b> đóng tab giữa chừng, server vẫn chờ LLM sinh xong rồi ghi vào một kết nối đã đóng. <b>Vì sao sai:</b> tín hiệu hủy không được truyền hết chuỗi. <b>Hậu quả:</b> trả tiền cho token không ai đọc; khi tải cao, tài nguyên bị giữ vô ích.
+      <b>Cách tránh:</b> lắng nghe sự kiện đóng kết nối, truyền <code>AbortSignal</code> tới client gọi LLM; đo số token bị hủy.</p>
+
+    <h3>Sai lầm 7: Đổi DNS mà không lên kế hoạch TTL</h3>
+    <p><b>Biểu hiện:</b> đổi bản ghi và tắt máy cũ trong cùng một buổi. <b>Vì sao sai:</b> cache giữ bản ghi cũ tới hết TTL hoặc lâu hơn. <b>Hậu quả:</b> một phần người dùng không truy cập được trong nhiều giờ. <b>Cách tránh:</b> hạ TTL trước ít nhất bằng TTL cũ; giữ máy cũ chuyển tiếp; theo dõi lưu lượng còn lại.</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Liệt kê các bước từ lúc trình duyệt cần gửi request tới một tên miền mới tới lúc nhận byte đầu tiên, kèm số round trip của mỗi bước với TLS 1.3. Điều gì thay đổi khi kết nối đã có sẵn?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt method an toàn và method idempotent. Vì sao DELETE idempotent dù lần gọi thứ hai có thể trả 404? Vì sao chỉ nên cho phép 0-RTT của TLS 1.3 với request an toàn?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt <code>no-cache</code> và <code>no-store</code>; HTTP keep-alive và TCP keepalive; flow control và congestion control.</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> TLS cung cấp ba đảm bảo nào? Với mỗi đảm bảo, nêu một tấn công cụ thể xảy ra nếu thiếu nó.</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Giải thích vì sao CORS không phải là cơ chế bảo vệ API. Nó thực sự ngăn điều gì, và ai thực thi nó?</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Đội tích hợp của một tenant báo: gọi API của EAP từ hệ thống của họ (Java) thì lỗi “unable to find valid certification path”, trong khi mở bằng trình duyệt vẫn bình thường. Phân tích nguyên nhân có khả năng nhất và cách kiểm tra.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Sau khi đặt một load balancer mới trước Nginx, câu trả lời của chatbot vẫn stream được, nhưng các câu hỏi phức tạp, khi LLM mất khoảng 70 giây trước token đầu tiên, luôn thất bại. Câu hỏi đơn giản thì không sao. Phân tích và đề xuất cách sửa.</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Một đồng nghiệp đề xuất chuyển toàn bộ giao tiếp giữa SPA và API của EAP sang WebSocket, “để có realtime và không cần lo về HTTP nữa”. Đánh giá đề xuất này.</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p>(1) DNS: 0 RTT nếu có cache; nếu không, ít nhất một round trip tới resolver, cộng các truy vấn mà resolver phải làm. (2) Bắt tay TCP: 1 RTT. (3) Bắt tay TLS 1.3: 1 RTT. (4) Gửi request, nhận byte đầu tiên: 1 RTT cộng thời gian xử lý của server. Tổng trên kết nối mới: khoảng 3 RTT cộng DNS và thời gian server.</p>
+        <p>Khi kết nối đã có: bỏ được DNS, TCP và TLS, chỉ còn 1 RTT cộng thời gian server. Thêm vào đó, kết nối đã qua giai đoạn slow start, nên truyền được nhiều dữ liệu hơn ngay lập tức.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <p><b>An toàn:</b> client không yêu cầu thay đổi trạng thái server (GET, HEAD, OPTIONS). <b>Idempotent:</b> gửi một hay nhiều lần giống nhau thì hiệu ứng lên server như nhau. Mọi method an toàn đều idempotent. PUT và DELETE idempotent nhưng không an toàn.</p>
+        <p>Idempotency nói về <em>hiệu ứng lên trạng thái</em>, không nói về phản hồi. Sau DELETE thứ nhất, tài nguyên không còn. Sau DELETE thứ hai, tài nguyên vẫn không còn. Trạng thái giống nhau, dù lần hai trả 404.</p>
+        <p>Dữ liệu 0-RTT có thể bị kẻ tấn công ghi lại và gửi lại. Với request an toàn, gửi lại không gây hại. Với request thay đổi dữ liệu, như POST tạo đơn hàng, gửi lại có thể tạo hiệu ứng lặp.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <p><code>no-cache</code>: được lưu nhưng phải hỏi lại server trước mỗi lần dùng (thường nhận 304 nếu không đổi). <code>no-store</code>: không được lưu ở đâu cả.</p>
+        <p>HTTP keep-alive: dùng lại một kết nối TCP cho nhiều request HTTP. TCP keepalive: gửi gói thăm dò trên kết nối rảnh để phát hiện bên kia đã mất, hoặc giữ trạng thái NAT và firewall.</p>
+        <p>Flow control: bảo vệ bên nhận, bên gửi không gửi quá cửa sổ nhận mà bên nhận báo. Congestion control: bảo vệ mạng, bên gửi tự giới hạn theo ước lượng khả năng của mạng, khởi đầu chậm và tăng dần.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p><b>Bảo mật:</b> thiếu nó, người dùng chung mạng Wi-Fi công cộng đọc được cookie session và chiếm phiên đăng nhập. <b>Toàn vẹn:</b> thiếu nó, một chặng trung gian (Wi-Fi độc hại, nhà mạng) chèn script vào file JavaScript của SPA. <b>Xác thực:</b> thiếu nó, kẻ tấn công giả làm <code>app.eap.example</code> (ví dụ bằng DNS giả mạo) và nhận mật khẩu người dùng nhập vào.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p>CORS là cơ chế để <em>nới lỏng</em> chính sách cùng nguồn gốc của trình duyệt. Nó cho phép server tuyên bố những origin nào được đọc phản hồi. Trình duyệt là bên thực thi, server chỉ gửi header.</p>
+        <p>Nó ngăn JavaScript của trang ở origin không được phép <em>đọc</em> phản hồi. Nó không ngăn request được gửi đi (request đơn giản vẫn tới server), và hoàn toàn không áp dụng cho client không phải trình duyệt như curl, script, ứng dụng di động. Vì vậy xác thực, phân quyền và kiểm tra dữ liệu ở server vẫn bắt buộc.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <p><b>Nguyên nhân có khả năng nhất:</b> server không gửi chứng chỉ trung gian. Trình duyệt vẫn chạy vì có thể tự tải chứng chỉ trung gian (theo thông tin trong chứng chỉ lá) hoặc đã cache nó từ trang khác. Client Java không làm vậy, nên không xây được chuỗi tới CA gốc. Khả năng khác: trust store của JVM cũ, không có CA gốc tương ứng.</p>
+        <p><b>Kiểm tra:</b> <code>openssl s_client -connect app.eap.example:443 -servername app.eap.example -showcerts</code> để xem server gửi những chứng chỉ nào; hoặc dùng curl, vốn cũng không tự tải chứng chỉ trung gian. <b>Sửa:</b> cấu hình Nginx dùng file chứng chỉ “full chain” (lá + trung gian). Thêm vào giám sát một kiểm tra TLS bằng client không phải trình duyệt.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p><b>Phân tích:</b> câu hỏi đơn giản có token sớm, nên dữ liệu chảy đều và không chặng nào thấy kết nối rảnh. Câu hỏi phức tạp có khoảng lặng khoảng 70 giây trước token đầu tiên. Load balancer mới nhiều khả năng có timeout cho kết nối rảnh (idle timeout) khoảng 60 giây, nên đóng kết nối trong khoảng lặng. Nginx có <code>proxy_read_timeout</code> 300 giây (Chương 1.5) nên không phải nguyên nhân.</p>
+        <p><b>Sửa:</b> gửi heartbeat (dòng chú thích SSE như <code>: ping</code>) đều đặn, ví dụ mỗi 15 giây, ngay từ khi mở stream. Có thể gửi sớm một sự kiện trạng thái (“đang tìm tài liệu”), vừa giữ kết nối vừa cải thiện trải nghiệm. Đồng thời ghi idle timeout của load balancer vào tài liệu, như một giới hạn của chuỗi (nguyên lý giới hạn nhất quán, Chương 1.5). Tăng idle timeout là cách bổ sung, không thay thế heartbeat, vì còn các chặng ngoài tầm kiểm soát.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p><b>Điểm hợp lý:</b> WebSocket cho kết nối hai chiều, độ trễ thấp, phù hợp nếu EAP có tính năng cộng tác thời gian thực.</p>
+        <p><b>Điểm không hợp lý:</b> “không cần lo về HTTP” là sai. Khi chuyển sang WebSocket, EAP mất những gì HTTP cung cấp sẵn: ngữ nghĩa method và status code mà mọi công cụ hiểu; cache của HTTP; khả năng đọc và kiểm thử bằng curl; log truy cập theo từng request ở proxy; khả năng gửi lại an toàn dựa trên idempotency. Đội phải tự xây giao thức thông điệp, cơ chế tương quan request–response, xử lý lỗi, xác thực lại khi kết nối dài, và kết nối lại sau mỗi lần deploy. Proxy và load balancer cần cấu hình riêng.
+          Nhu cầu thật của EAP v0.1 là stream một chiều cho câu trả lời, và SSE trên HTTP đã đáp ứng.</p>
+        <p><b>Kết luận:</b> không chấp nhận chuyển toàn bộ. Giữ HTTP cho API, SSE cho câu trả lời. Chỉ cân nhắc WebSocket cho một tính năng cụ thể thật sự cần giao tiếp hai chiều liên tục, và cô lập nó (Chương 4.14).</p>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>Tính năng streaming câu trả lời của EAP chạy tốt trên máy developer và được deploy lên staging, cấu hình như <a href="c05.html">Chương 1.5</a> (Nginx trước Node.js, cùng một máy). Trong tuần kiểm thử, đội nhận được bốn báo cáo:</p>
+      <ol>
+        <li>Trên staging, câu trả lời luôn hiện ra cùng một lúc sau 6–8 giây, không hiện dần.</li>
+        <li>Một tenant ngân hàng báo câu trả lời luôn hiện ra cùng một lúc, kể cả sau khi lỗi (1) đã được sửa và người dùng khác thấy chữ hiện dần.</li>
+        <li>Báo cáo chi phí LLM của staging cao hơn đáng kể so với số câu trả lời được lưu trong lịch sử hội thoại.</li>
+        <li>Sau mỗi lần deploy giao diện mới, một số người kiểm thử vẫn thấy giao diện cũ cho tới khi bấm Ctrl+F5.</li>
+      </ol>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Chẩn đoán từng báo cáo, nêu cách kiểm chứng chẩn đoán, và đề xuất cách sửa.</li>
+        <li>Thiết kế hợp đồng của endpoint streaming để tránh tái diễn.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>Không thể thay đổi proxy của mạng ngân hàng.</li>
+        <li>Không chuyển sang WebSocket.</li>
+        <li>Endpoint phải dùng được cả bởi client không cần streaming (ví dụ bot Teams trong bài tập Chương 1.4).</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li>Với mỗi báo cáo (1)–(4): nguyên nhân có khả năng nhất, lệnh hoặc thao tác để kiểm chứng, và cách sửa.</li>
+        <li>Định nghĩa hợp đồng của endpoint <code>POST /api/v1/conversations/{id}/messages</code>: request, các loại sự kiện SSE và dữ liệu của chúng, cách báo lỗi trước và trong khi stream, cách phục vụ client không streaming.</li>
+        <li>Viết các mục cần thêm vào Definition of Done (Chương 1.2) cho mọi endpoint streaming sau này.</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2–L3):</b> chẩn đoán đúng (1) là buffering ở Nginx và (4) là cache của <code>index.html</code>; nêu cách sửa cụ thể.</li>
+        <li><b>Tốt (L3):</b> chẩn đoán đúng (3) là thiếu hủy khi client ngắt, kèm cách kiểm chứng bằng số liệu; xử lý (2) bằng thiết kế phía client chịu được việc không có streaming; hợp đồng có sự kiện lỗi và thương lượng qua <code>Accept</code>.</li>
+        <li><b>Xuất sắc (L4):</b> phân biệt lỗi trước khi stream (dùng status code) với lỗi trong khi stream (dùng sự kiện); có heartbeat; DoD có test đầu-cuối qua proxy và kiểm tra hủy; nhận ra (3) cũng có thể do người dùng bấm hỏi lại khi stream chậm.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>(1): so sánh gọi thẳng Node.js với gọi qua Nginx, như Ví dụ 1 bước 4.</li>
+        <li>(2): chặng nào nằm giữa người dùng ngân hàng và Nginx mà các người dùng khác không có?</li>
+        <li>(3): so sánh số lời gọi LLM, số token đã tính tiền, và số câu trả lời được lưu. Chênh lệch đến từ đâu?</li>
+        <li>(4): xem header phản hồi của <code>index.html</code> trong DevTools.</li>
+        <li>Hợp đồng: khi kiểm tra quyền thất bại, status code đã gửi chưa? Khi LLM lỗi ở giây thứ 5, status code đã gửi chưa?</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>1. Chẩn đoán.</b></p>
+      <table>
+        <thead><tr><th>Báo cáo</th><th>Nguyên nhân</th><th>Kiểm chứng</th><th>Sửa</th></tr></thead>
+        <tbody>
+          <tr><td>(1) Hiện cùng lúc trên staging</td><td>Nginx gom phản hồi (<code>proxy_buffering on</code> mặc định); hoặc middleware nén trong Node.js gom dữ liệu</td><td><code>curl -N</code> gọi thẳng <code>127.0.0.1:3000</code> trên máy chủ, so với gọi qua Nginx. Nếu gọi thẳng vẫn dồn cục thì nghi middleware nén</td><td>Gửi <code>X-Accel-Buffering: no</code> cho phản hồi stream (hoặc <code>proxy_buffering off</code> trong <code>location</code> dành cho stream); bỏ nén cho <code>text/event-stream</code></td></tr>
+          <tr><td>(2) Ngân hàng vẫn hiện cùng lúc</td><td>Proxy của mạng doanh nghiệp (có thể giải mã TLS để kiểm tra nội dung) gom phản hồi</td><td>Chỉ xảy ra với người dùng trong mạng đó; DevTools cho thấy Content Download rất ngắn sau một khoảng chờ dài</td><td>Không sửa được proxy. Thiết kế client chịu được: hiển thị trạng thái “đang soạn câu trả lời” có tiến trình (sự kiện trạng thái sớm); đảm bảo kết quả cuối vẫn đúng khi mọi sự kiện đến cùng lúc; thông báo cho tenant về hạn chế này</td></tr>
+          <tr><td>(3) Chi phí LLM cao hơn số câu trả lời</td><td>Khi người dùng đóng tab hoặc tải lại trang, API không hủy lời gọi LLM. Model vẫn sinh hết và tính tiền, nhưng câu trả lời không được lưu vì kết nối đã đóng. Cũng có thể do người dùng bấm hỏi lại khi (1) làm họ tưởng hệ thống treo</td><td>Ghi log mỗi lời gọi LLM kèm trạng thái kết thúc (hoàn tất, client hủy, lỗi) và số token. Đếm lời gọi mà kết nối client đã đóng trước khi hoàn tất</td><td>Lắng nghe <code>close</code>, truyền <code>AbortSignal</code> xuống client gọi LLM. Cân nhắc lưu câu trả lời dở dang. Theo dõi chỉ số “token bị hủy”</td></tr>
+          <tr><td>(4) Giao diện cũ sau deploy</td><td><code>index.html</code> bị cache với <code>max-age</code> dài, do cấu hình chung cho file tĩnh</td><td>DevTools: header <code>Cache-Control</code> của <code>index.html</code>, và cột Size hiển thị “(disk cache)”</td><td><code>no-cache</code> cho <code>index.html</code>; <code>public, max-age=31536000, immutable</code> cho file có mã băm</td></tr>
+        </tbody>
+      </table>
+      <p><b>2. Hợp đồng endpoint.</b></p>
+      <ul>
+        <li><b>Request:</b> <code>POST /api/v1/conversations/{id}/messages</code>, body <code>{"content": "..."}</code>.</li>
+        <li><b>Thương lượng:</b> <code>Accept: text/event-stream</code> → phản hồi stream. <code>Accept: application/json</code> → server chờ câu trả lời đầy đủ rồi trả <code>201</code> với message hoàn chỉnh. Client như bot Teams dùng cách thứ hai, với timeout phù hợp.</li>
+        <li><b>Lỗi trước khi stream</b> (chưa gửi header): dùng status code bình thường, như 401, 403, 404 (hội thoại không thuộc người dùng), 422 (nội dung không hợp lệ), 429 (hết quota). Mọi kiểm tra quyền, dữ liệu và quota phải xong <em>trước</em> khi gửi header 200.</li>
+        <li><b>Sự kiện trong stream:</b> <code>status</code> (<code>{"stage":"retrieving"}</code>, gửi ngay, cũng giữ kết nối); <code>token</code> (<code>{"text":...}</code>); <code>citation</code> (<code>{"documentId","page"}</code>); <code>done</code> (<code>{"messageId","usage"}</code>, luôn là sự kiện cuối khi thành công); <code>error</code> (<code>{"code":"answer_failed"|"quota_exceeded"|...}</code>, sự kiện cuối khi lỗi giữa chừng). Cùng với đó là heartbeat <code>: ping</code> mỗi 15 giây.</li>
+        <li><b>Quy tắc cho client:</b> stream kết thúc mà không có <code>done</code> hay <code>error</code> thì coi là đứt kết nối, và hiển thị tùy chọn hỏi lại.</li>
+      </ul>
+      <p><b>3. Bổ sung Definition of Done cho endpoint streaming:</b> test đầu-cuối đi qua Nginx (và load balancer nếu có), kiểm tra sự kiện đầu tiên đến trước khi stream kết thúc; test hủy: ngắt client giữa chừng, kiểm tra lời gọi LLM bị hủy trong vài giây; heartbeat có mặt; mọi lỗi đã biết đều có mã sự kiện trong hợp đồng; header <code>Cache-Control: no-store</code> và <code>X-Accel-Buffering: no</code> có mặt; chỉ số thời gian tới token đầu tiên được ghi lại.</p>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li>Một request trên kết nối mới tốn DNS + 1 RTT (TCP) + 1 RTT (TLS 1.3) + 1 RTT (request) + thời gian server. Trên kết nối có sẵn chỉ còn 1 RTT. <b>Dùng lại kết nối</b> ở mọi chặng: trình duyệt, database, nhà cung cấp LLM.</li>
+      <li><b>DNS</b> là cơ sở dữ liệu phân tán có cache ở mọi cấp. TTL quyết định đánh đổi giữa hiệu năng và tốc độ thay đổi. Thay đổi DNS phải được lên kế hoạch trước.</li>
+      <li><b>TCP</b> bắt tay 1 RTT, điều tiết theo bên nhận (flow control) và theo mạng (congestion control). Kết nối mới khởi đầu chậm.</li>
+      <li><b>TLS</b> cung cấp bảo mật, toàn vẹn và xác thực. Xác thực dựa trên chuỗi chứng chỉ tới CA gốc trong trust store và đồng hồ của client. Tự động gia hạn, gửi đủ chứng chỉ trung gian.</li>
+      <li><b>Ngữ nghĩa HTTP</b> là hợp đồng mà cả hệ sinh thái dựa vào: method an toàn và idempotent, nhóm status code, header cache. Cookie mang session với <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite</code>. CORS nới lỏng chính sách cùng nguồn gốc, không bảo vệ API.</li>
+      <li>HTTP/2 ghép nhiều stream trên một kết nối TCP. HTTP/3 chuyển sang QUIC để các stream độc lập. Ngữ nghĩa không đổi.</li>
+      <li><b>Streaming</b> qua SSE giảm thời gian cảm nhận của câu trả lời LLM. Mọi chặng phải chuyển tiếp ngay, và tín hiệu hủy phải đi ngược hết chuỗi.</li>
+    </ul>
+    <p><b>Chương tiếp theo:</b> <a href="c07.html">1.7 REST API và API Design</a>. Chương này mô tả HTTP như một giao thức. Chương 1.7 dùng ngữ nghĩa của nó để thiết kế API cho EAP: tài nguyên, URL, mô hình lỗi, phân trang, idempotency khi gửi lại, và cách tiến hóa API mà không làm vỡ client.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>IETF RFC 9110 (HTTP Semantics), RFC 9111 (HTTP Caching), RFC 9112 (HTTP/1.1), RFC 9113 (HTTP/2), RFC 9114 (HTTP/3), RFC 9000 (QUIC).</li>
+      <li>IETF RFC 1034, RFC 1035 (DNS), RFC 2308 (Negative Caching of DNS Queries).</li>
+      <li>IETF RFC 9293 (TCP), RFC 6928 (Increasing TCP's Initial Window).</li>
+      <li>IETF RFC 8446 (TLS 1.3), RFC 8555 (ACME), RFC 6797 (HSTS).</li>
+      <li>IETF RFC 6265 (HTTP State Management Mechanism — Cookie), RFC 5789 (PATCH).</li>
+      <li>WHATWG — <i>Fetch Standard</i> (CORS) và <i>HTML Living Standard</i>, mục “Server-sent events”.</li>
+      <li>MDN Web Docs — “Cross-Origin Resource Sharing (CORS)”, “Using server-sent events”, “HTTP caching”, “Set-Cookie”. <a href="https://developer.mozilla.org/">developer.mozilla.org</a></li>
+      <li>Nginx Documentation — <code>proxy_buffering</code>, <code>proxy_read_timeout</code>, <code>proxy_http_version</code>, header <code>X-Accel-Buffering</code>.</li>
+      <li>curl — tài liệu tùy chọn <code>--write-out</code>. <a href="https://curl.se/docs/manpage.html">curl.se/docs/manpage.html</a></li>
+      <li>Chrome DevTools — “Network features reference”, mục Timing. <a href="https://developer.chrome.com/docs/devtools/network/reference">developer.chrome.com</a></li>
+      <li>Let's Encrypt — “DST Root CA X3 Expiration (September 2021)”. <a href="https://letsencrypt.org/docs/dst-root-ca-x3-expiration-september-2021/">letsencrypt.org</a></li>
+      <li>Ilya Grigorik — <i>High Performance Browser Networking</i>, các chương TCP, TLS, HTTP/2. <a href="https://hpbn.co/">hpbn.co</a></li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

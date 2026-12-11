@@ -1,0 +1,924 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.8 · Backend Fundamentals — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.8">
+<article id="content" class="doc">
+
+  <h1>Chương 1.8 · Backend Fundamentals</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Thời lượng ước tính: 4–5 giờ · Tiên quyết: <a href="c07.html">1.7 REST API và API Design</a>, <a href="c03.html">1.3 Code, Module, Package, Runtime</a></p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Mô tả được các bước mà một request đi qua bên trong backend, và giải thích vì sao thứ tự của chúng là một phần của thiết kế. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Phân chia trách nhiệm giữa controller, service và repository, và đặt đúng chỗ các loại kiểm tra: dữ liệu, quyền, quy tắc nghiệp vụ. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Kiểm tra dữ liệu ở ranh giới bằng schema, và dùng DTO để kiểm soát dữ liệu vào và ra. <span class="level-tag">L3</span></li>
+      <li>Giải thích cơ chế connection pool, tính được cỡ pool cho nhiều instance, và nhận ra lỗi giữ kết nối qua lời gọi chậm. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Cài đặt luồng đăng nhập bằng session theo các khuyến nghị bảo mật cơ bản, không tự chế cơ chế mật mã. <span class="level-tag">L3</span></li>
+      <li>Thiết kế xử lý lỗi tập trung và log có cấu trúc, và phân biệt lỗi vận hành với lỗi lập trình. <span class="level-tag">L3</span> <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Chương 1.7 thiết kế hợp đồng nhìn từ bên ngoài. Chương này đi vào bên trong: giữa lúc byte đầu tiên của request tới server và lúc câu truy vấn chạm database, có khoảng mười bước. Mỗi bước là một chỗ có thể đặt sai một kiểm tra, giữ sai một tài nguyên, hoặc nuốt mất một lỗi.</p>
+
+    <h3>Một handler “chạy được”</h3>
+    <p>Đây là handler gửi tin nhắn mà một thành viên mới viết cho EAP trong tuần đầu tiên. Nó chạy đúng trong mọi lần thử trên máy cá nhân:</p>
+    <pre><code>app.post("/api/v1/conversations/:id/messages", async (req, res) =&gt; {
+  try {
+    const client = await pool.connect();
+    await client.query("BEGIN");
+    const conv = await client.query(
+      `SELECT * FROM conversations WHERE id = '${req.params.id}'`);
+    const answer = await llm.complete(req.body.content);   // 3–20 giây
+    await client.query(
+      "INSERT INTO messages (conversation_id, role, content) VALUES ($1, 'assistant', $2)",
+      [req.params.id, answer]);
+    await client.query("COMMIT");
+    client.release();
+    res.json(conv.rows[0]);
+  } catch (e) {
+    console.log(e);
+    res.json({ success: false });
+  }
+});</code></pre>
+    <p>Đoạn code ngắn này chứa ít nhất bảy vấn đề, và chúng thuộc những tầng rất khác nhau:</p>
+    <ul>
+      <li>SQL ghép chuỗi: lỗ hổng injection.</li>
+      <li>Không kiểm tra hội thoại thuộc tenant và người dùng hiện tại: lỗ hổng BOLA, <a href="c04.html">Chương 1.4</a>.</li>
+      <li>Không kiểm tra <code>content</code>.</li>
+      <li>Giữ một kết nối database và một transaction trong suốt thời gian chờ LLM.</li>
+      <li>Kết nối không được trả lại pool khi có lỗi.</li>
+      <li>Trả nguyên dòng của database.</li>
+      <li>Nuốt lỗi và trả 200.</li>
+    </ul>
+    <p>Không vấn đề nào lộ ra khi một người thử trên máy cá nhân. Tất cả đều lộ ra khi có tải, có người dùng thứ hai, hoặc có kẻ tấn công.</p>
+    <p>Chương này xây dựng một cấu trúc để những lỗi như vậy khó xảy ra ngay từ đầu. Vấn đề cụ thể thì phát hiện được qua review. Mục tiêu ở đây là cấu trúc: mỗi loại kiểm tra có một chỗ cố định, mỗi tài nguyên có một quy tắc giữ và trả.</p>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p><a href="c03.html">Chương 1.3</a> đã chia backend EAP theo tính năng (<code>documents/</code>, <code>chat/</code>, <code>identity/</code>…). Chương này đi vào <em>bên trong</em> mỗi tính năng: cách một request được xử lý qua các lớp. Chương 1.9 nhìn chính process đó từ góc hệ điều hành, và Chương 1.10 nhìn từ góc runtime và concurrency. Những chủ đề có chương riêng sau này:</p>
+    <ul>
+      <li>Xác thực chuyên sâu: JWT, OAuth 2.0, OpenID Connect, RBAC (Chương 6.9).</li>
+      <li>Transaction và isolation (Chương 2.8, 2.9).</li>
+      <li>Kiến trúc phân lớp như một mẫu kiến trúc (Chương 3.9).</li>
+    </ul>
+
+    <h3>Ngôn ngữ và công cụ trong chương</h3>
+    <aside class="callout" data-kind="note">
+      <p>Ví dụ dùng Node.js, TypeScript, Express 5, node-postgres (<code>pg</code>), zod để kiểm tra dữ liệu, và express-session với kho lưu trong PostgreSQL. Đây là công cụ của EAP v0.1, không phải khuyến nghị duy nhất. Các khái niệm, như pipeline middleware, phân lớp, pool, DTO và xử lý lỗi tập trung, tồn tại với tên gọi khác trong mọi framework backend phổ biến: Spring (filter, interceptor), ASP.NET Core (middleware), Django (middleware, view), Go (<code>net/http</code> handler bọc nhau).</p>
+    </aside>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 Vòng đời của một request</h3>
+      <aside class="callout" data-kind="term" data-term="Request Lifecycle" data-vi="Vòng đời request">
+        <p><strong>Vòng đời request (Request Lifecycle)</strong> — chuỗi các bước mà server thực hiện từ lúc nhận một request tới lúc gửi xong phản hồi: nhận kết nối, phân tích HTTP, định tuyến, chạy các tầng xử lý chung, chạy logic riêng của endpoint, truy cập dữ liệu, tạo phản hồi, xử lý lỗi. Hiểu vòng đời là biết mỗi loại logic nên đặt ở bước nào.</p>
+      </aside>
+      <table>
+        <thead><tr><th style="width:4%">#</th><th style="width:20%">Bước</th><th>Việc làm</th><th style="width:28%">Thất bại thì</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Listener</td><td>Hệ điều hành nhận kết nối TCP trên port 3000 (Chương 1.5). Node.js đọc byte và phân tích dòng request, header</td><td>Request sai cú pháp HTTP: 400 do Node trả</td></tr>
+          <tr><td>2</td><td>Middleware chung</td><td>Gắn request ID, bắt đầu log, đọc cookie, đọc body JSON có giới hạn kích thước</td><td>Body quá lớn: 413; JSON hỏng: 400</td></tr>
+          <tr><td>3</td><td>Routing</td><td>Chọn handler theo method và đường dẫn</td><td>Không khớp: 404; sai method: 405</td></tr>
+          <tr><td>4</td><td>Xác thực (authentication)</td><td>Tra session theo cookie, xác định người dùng và tenant</td><td>401</td></tr>
+          <tr><td>5</td><td>Kiểm tra dữ liệu (validation)</td><td>Phân tích body, tham số, query theo schema thành DTO có kiểu</td><td>400 hoặc 422</td></tr>
+          <tr><td>6</td><td>Phân quyền (authorization)</td><td>Vai trò có được làm hành động này không; tài nguyên có thuộc tenant và người dùng này không</td><td>403 hoặc 404</td></tr>
+          <tr><td>7</td><td>Logic nghiệp vụ</td><td>Áp dụng quy tắc nghiệp vụ, điều phối các bước, gọi dịch vụ ngoài</td><td>409, 422, hoặc lỗi phụ thuộc (502–504)</td></tr>
+          <tr><td>8</td><td>Truy cập dữ liệu</td><td>Lấy kết nối từ pool, chạy truy vấn hoặc transaction, trả kết nối</td><td>Lỗi database: 500 hoặc 503</td></tr>
+          <tr><td>9</td><td>Tuần tự hóa (serialization)</td><td>Chuyển kết quả thành DTO đầu ra, rồi thành JSON; đặt status và header</td><td>Lỗi lập trình: 500</td></tr>
+          <tr><td>10</td><td>Xử lý lỗi</td><td>Mọi lỗi từ mọi bước đổ về một chỗ, được chuyển thành Problem Details (Chương 1.7) và được ghi log</td><td></td></tr>
+        </tbody>
+      </table>
+      <p>Bước 5 và bước 6 có thể đổi chỗ tùy tình huống. Kiểm tra vai trò (“thành viên thường không được xóa knowledge base”) không cần dữ liệu, nên làm sớm được. Kiểm tra quyền trên đối tượng (“tài liệu này có thuộc tenant không”) cần đọc database, nên thường nằm trong service, sau khi dữ liệu đã được kiểm tra.</p>
+
+      <h4>Middleware và thứ tự</h4>
+      <aside class="callout" data-kind="term" data-term="Middleware" data-vi="Phần mềm trung gian (trong pipeline request)">
+        <p><strong>Middleware</strong> — trong framework web, một hàm được chèn vào pipeline xử lý request, nhận request và quyết định: xử lý một phần rồi chuyển tiếp cho bước sau, hoặc tự trả phản hồi và dừng chuỗi. Trong Express, middleware có dạng <code>(req, res, next)</code>. Gọi <code>next()</code> để đi tiếp, gọi <code>next(err)</code> để nhảy thẳng tới middleware xử lý lỗi.</p>
+      </aside>
+      <pre><code>// api/src/app.ts: thứ tự đăng ký chính là thứ tự thực thi
+const app = express();
+app.set("trust proxy", "loopback");             // tin X-Forwarded-* từ Nginx cùng máy (Chương 1.5)
+app.use(requestContext());                      // gắn req.id và logger con mang requestId
+app.use(accessLog());                           // ghi một dòng log khi phản hồi kết thúc
+app.use(express.json({ limit: "100kb" }));      // body JSON; mặc định của Express cũng là 100kb
+app.use(session(sessionConfig));                // đọc cookie sid, nạp session từ PostgreSQL
+
+app.use("/api/v1/auth", authRouter);            // đăng nhập, đăng xuất: không cần requireAuth
+app.use("/api/v1", requireAuth, apiRouter);     // mọi route còn lại đều phải đăng nhập
+
+app.use(notFound);                              // không route nào khớp → 404 Problem Details
+app.use(errorHandler);                          // 4 tham số; luôn đặt cuối cùng</code></pre>
+      <aside class="callout" data-kind="principle">
+        <p><b>Kiểm tra chung đặt ở tầng chung, mặc định là “đóng”.</b> <code>requireAuth</code> được gắn một lần cho cả nhóm route, nên một endpoint mới thêm vào <code>apiRouter</code> tự động yêu cầu đăng nhập. Nếu mỗi handler phải tự nhớ gọi kiểm tra, chỉ cần quên một lần là có một endpoint công khai ngoài ý muốn.
+          Nguyên lý này cũng áp dụng cho giới hạn kích thước body, log và request ID.
+          <br><b>Ngoại lệ:</b> những endpoint công khai có chủ đích (đăng nhập, kiểm tra sức khỏe, cổng công khai) được đặt trong router riêng, để việc “mở” là một quyết định nhìn thấy được trong code review.</p>
+      </aside>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Lỗi trong hàm async.</b> Từ Express 5, nếu một handler hoặc middleware <code>async</code> ném lỗi (promise bị reject), Express tự chuyển lỗi đó tới middleware xử lý lỗi. Express 4 không làm vậy. Ở Express 4, lỗi trong hàm async trở thành “unhandled rejection”: request treo cho tới khi client hoặc Nginx hết thời gian chờ, và tùy phiên bản Node.js, process có thể bị dừng.
+          Với Express 4, phải bọc mọi handler async bằng một hàm chuyển lỗi sang <code>next(err)</code>. Đây là một ví dụ của việc phải đọc tài liệu đúng phiên bản (Chương 1.3).</p>
+      </aside>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 Controller, Service, Repository</h3>
+      <p>Mỗi tính năng của EAP được chia thành ba lớp, mỗi lớp trả lời một câu hỏi khác nhau:</p>
+      <table>
+        <thead><tr><th style="width:16%">Lớp</th><th style="width:28%">Câu hỏi</th><th>Trách nhiệm</th><th style="width:24%">Không được làm</th></tr></thead>
+        <tbody>
+          <tr><td>Controller (route handler)</td><td>Request HTTP này muốn gì?</td><td>Lấy dữ liệu từ request và kiểm tra bằng schema; lấy người dùng từ session; gọi service; chọn status code và header; chuyển kết quả thành DTO đầu ra</td><td>Chứa quy tắc nghiệp vụ; viết SQL</td></tr>
+          <tr><td>Service (use case)</td><td>Hệ thống phải làm gì để thực hiện việc này?</td><td>Áp dụng quy tắc nghiệp vụ; kiểm tra quyền trên đối tượng; điều phối repository và dịch vụ ngoài (LLM, lưu file); xác định ranh giới transaction</td><td>Biết về <code>req</code>, <code>res</code>, status code, cookie</td></tr>
+          <tr><td>Repository</td><td>Dữ liệu được lưu và lấy ra thế nào?</td><td>Viết truy vấn; ánh xạ dòng dữ liệu sang đối tượng; <b>luôn lọc theo tenant</b></td><td>Chứa quy tắc nghiệp vụ; gọi dịch vụ ngoài</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="term" data-term="Service Layer" data-vi="Lớp dịch vụ (use case)">
+        <p><strong>Lớp dịch vụ (Service Layer)</strong> — lớp định nghĩa các thao tác mà ứng dụng cung cấp (tải tài liệu lên, gửi câu hỏi, mời người dùng), điều phối dữ liệu và quy tắc để thực hiện chúng, độc lập với giao thức bên ngoài (Fowler, <i>Patterns of Enterprise Application Architecture</i>, 2002). Một service có thể được gọi từ HTTP controller, từ job chạy nền, từ bot Teams, hoặc từ test.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Repository" data-vi="Kho dữ liệu (lớp truy cập dữ liệu)">
+        <p><strong>Repository</strong> — đối tượng đóng gói việc lưu và truy vấn một loại dữ liệu, cho phần còn lại của ứng dụng một giao diện giống như một tập hợp đối tượng trong bộ nhớ (“tìm tài liệu theo ID”, “lưu tài liệu”), che đi chi tiết SQL. Trong EAP, repository còn là nơi duy nhất bảo đảm mọi truy vấn đều có điều kiện tenant.</p>
+      </aside>
+      <h4>Vì sao tách</h4>
+      <ul>
+        <li><b>Tái dùng logic qua nhiều kênh.</b> Bot Teams (bài tập Chương 1.4) và job xử lý lại chỉ mục gọi cùng service với SPA. Nếu quy tắc nằm trong route handler, mỗi kênh phải chép lại, và các bản chép sẽ dần khác nhau.</li>
+        <li><b>Một chỗ cho quy tắc tenant.</b> Khi mọi truy vấn đi qua repository, và mọi phương thức của repository nhận <code>tenantId</code> làm tham số bắt buộc, việc quên lọc tenant trở thành lỗi biên dịch thay vì lỗ hổng bảo mật (quy tắc ranh giới tin cậy của Chương 1.4).</li>
+        <li><b>Kiểm thử ở đúng mức.</b> Quy tắc nghiệp vụ trong service được kiểm thử bằng repository giả mà không cần HTTP. Truy vấn trong repository được kiểm thử với database thật. Controller được kiểm thử bằng vài test HTTP mỏng.</li>
+        <li><b>Thay đổi khu trú.</b> Đổi cách lưu (thêm cache, đổi truy vấn) chỉ chạm repository. Đổi hợp đồng HTTP (thêm header ETag) chỉ chạm controller.</li>
+      </ul>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Phân lớp là mỗi tính năng phải có đủ bộ ba file, kể cả khi lớp giữa không làm gì.” <b>Thực tế:</b> phân lớp có giá trị vì mỗi lớp che giấu một loại quyết định (Chương 1.3, Parnas). Một service chỉ chuyển tiếp nguyên văn lời gọi xuống repository là lớp rỗng: nó thêm code mà không che giấu gì.
+          Với thao tác đọc đơn giản (“lấy chi tiết tài liệu”), service mỏng là chấp nhận được. Giá trị của nó là chỗ để đặt kiểm tra quyền và quy tắc khi chúng xuất hiện. Điều cần tránh là ngược lại: logic nghiệp vụ nằm rải rác trong controller và trong truy vấn SQL.
+          <b>Hệ quả nếu hiểu sai:</b> hoặc đội ghét phân lớp vì thấy nó vô nghĩa, hoặc đội tạo ra hàng trăm lớp chuyển tiếp mà vẫn đặt quy tắc sai chỗ.</p>
+      </aside>
+      <aside class="callout" data-kind="context">
+        <p>Bộ ba controller, service, repository là cách tổ chức phổ biến cho ứng dụng CRUD và nghiệp vụ vừa phải. Nó không phải kiến trúc duy nhất.
+          Khi nghiệp vụ phức tạp, logic có thể chuyển vào các đối tượng miền (domain model, Chương 3.13), và chiều phụ thuộc có thể được đảo để lõi nghiệp vụ không phụ thuộc vào database (Clean Architecture, Hexagonal Architecture ở Chương 3.11, 3.12). Ở Phần I, ba lớp là đủ, và đủ để nhận ra khi nào cần nhiều hơn.</p>
+      </aside>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 Kiểm tra dữ liệu và DTO</h3>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Hàm đã khai báo kiểu <code>body: CreateDocumentInput</code> trong TypeScript, nên dữ liệu chắc chắn đúng.” <b>Thực tế:</b> kiểu của TypeScript bị xóa khi biên dịch sang JavaScript. Lúc chạy, <code>req.body</code> là bất cứ thứ gì client gửi: một chuỗi thay vì object, một số thay vì chuỗi, thêm trường <code>role: "admin"</code>.
+          Kiểu chỉ là lời hứa của lập trình viên với trình biên dịch, không phải kiểm tra với thế giới bên ngoài. <b>Hệ quả nếu hiểu sai:</b> lỗi kiểu nổ ra sâu trong logic nghiệp vụ (500 thay vì 400), hoặc mass assignment (Chương 1.4).</p>
+      </aside>
+      <aside class="callout" data-kind="principle">
+        <p><b>Phân tích ở ranh giới, tin tưởng ở bên trong (“parse, don't validate”).</b> Dữ liệu từ bên ngoài (body, query, header, file, phản hồi của dịch vụ ngoài, kể cả output của LLM) được phân tích <em>một lần</em> ở ranh giới thành một giá trị có kiểu đã được bảo đảm. Từ đó trở vào, code làm việc với giá trị đã được bảo đảm, không kiểm tra lại rải rác.
+          Thư viện schema như zod làm cả hai việc cùng lúc: kiểm tra lúc chạy, và sinh kiểu TypeScript từ cùng một định nghĩa, nên kiểu và kiểm tra không thể lệch nhau.
+          <br><b>Ngoại lệ:</b> quy tắc cần dữ liệu từ database (tên knowledge base đã tồn tại chưa) không kiểm tra được ở ranh giới. Chúng thuộc về service.</p>
+      </aside>
+      <pre><code>// api/src/documents/document.schemas.ts
+import { z } from "zod";
+
+export const UpdateDocumentInput = z.object({
+  title: z.string().trim().min(1).max(200),
+}).strict();                       // trường lạ (ví dụ "status", "tenantId") → lỗi, không lặng lẽ bỏ qua
+export type UpdateDocumentInput = z.infer&lt;typeof UpdateDocumentInput&gt;;
+
+export const ListDocumentsQuery = z.object({
+  status: z.enum(["uploaded", "processing", "ready", "failed"]).optional(),
+  cursor: z.string().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(20),   // query string luôn là chuỗi
+});</code></pre>
+      <p>Có hai loại kiểm tra, ở hai chỗ khác nhau:</p>
+      <table>
+        <thead><tr><th style="width:24%">Loại</th><th>Ví dụ</th><th style="width:18%">Ở đâu</th><th style="width:14%">Status (quy ước EAP)</th></tr></thead>
+        <tbody>
+          <tr><td>Cú pháp và hình dạng</td><td>JSON hỏng; <code>limit</code> không phải số; thiếu trường bắt buộc</td><td>Ranh giới (controller)</td><td>400</td></tr>
+          <tr><td>Ràng buộc trên một giá trị</td><td>Tiêu đề rỗng hoặc dài quá 200 ký tự</td><td>Ranh giới (schema)</td><td>422</td></tr>
+          <tr><td>Quy tắc nghiệp vụ cần trạng thái</td><td>Tên knowledge base trùng; xóa tài liệu đang xử lý; vượt quota tài liệu của gói</td><td>Service</td><td>409, 422, 429</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="term" data-term="DTO (Data Transfer Object)" data-vi="Đối tượng truyền dữ liệu">
+        <p><strong>DTO (Data Transfer Object)</strong> — đối tượng chỉ mang dữ liệu qua một ranh giới, với hình dạng được định nghĩa riêng cho ranh giới đó. DTO đầu vào quy định chính xác những gì client được phép gửi. DTO đầu ra quy định chính xác những gì client được phép thấy. Cả hai tách khỏi hình dạng của dòng dữ liệu trong database.</p>
+      </aside>
+      <pre><code>// api/src/documents/document.dto.ts
+export function toDocumentDto(d: Document): DocumentDto {
+  return {
+    id: d.id,
+    title: d.title,
+    status: d.status,
+    sizeBytes: d.sizeBytes,
+    createdAt: d.createdAt.toISOString(),     // RFC 3339, UTC (Chương 1.7)
+  };                                          // không có tenantId, storagePath, uploadedByIp...
+}</code></pre>
+      <p>Hàm ánh xạ viết tay trông lặp lại, nhưng đó là chủ đích. Khi thêm một cột mới vào bảng <code>documents</code> (ví dụ đường dẫn file trên ổ đĩa), cột đó <em>không</em> tự động lộ ra API. Muốn lộ ra, phải sửa DTO, và thay đổi đó hiện lên trong review và trong đặc tả OpenAPI.
+        Cách ngược lại, <code>res.json(row)</code>, là cách mà <code>passwordHash</code> lọt ra ngoài trong bài tập của Chương 1.7.</p>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 Kết nối database và connection pool</h3>
+      <p>Mở một kết nối tới PostgreSQL không rẻ. Kết nối TCP, có thể thêm bắt tay TLS (Chương 1.6), xác thực, và phía PostgreSQL tạo một <b>process backend riêng</b> cho mỗi kết nối, chiếm vài MB bộ nhớ. Nếu mỗi request mở rồi đóng một kết nối, chi phí này lặp lại hàng trăm lần mỗi giây.
+        Ngược lại, số kết nối mà PostgreSQL chịu được có hạn: tham số <code>max_connections</code> mặc định là 100.</p>
+      <aside class="callout" data-kind="term" data-term="Connection Pool" data-vi="Bể kết nối">
+        <p><strong>Bể kết nối (Connection Pool)</strong> — một tập kết nối tới database được mở sẵn và dùng lại. Khi cần truy vấn, code mượn một kết nối từ pool. Xong việc thì trả lại, không đóng. Nếu mọi kết nối đang bận, yêu cầu mượn phải xếp hàng chờ. Pool vừa giảm chi phí mở kết nối, vừa đặt giới hạn trên cho số kết nối mà một process dùng.</p>
+      </aside>
+      <pre><code>// api/src/shared/db.ts
+import { Pool } from "pg";
+
+export const pool = new Pool({
+  connectionString: config.databaseUrl,
+  max: 10,                        // số kết nối tối đa của process này (mặc định của pg cũng là 10)
+  idleTimeoutMillis: 30_000,      // đóng kết nối rảnh quá 30 giây
+  connectionTimeoutMillis: 5_000, // chờ mượn quá 5 giây thì báo lỗi. Mặc định 0 = chờ vô hạn
+});</code></pre>
+      <aside class="callout" data-kind="practice">
+        <p><b>Luôn đặt thời gian chờ khi mượn kết nối.</b> Với mặc định chờ vô hạn, khi pool cạn, mọi request mới đứng im, không lỗi, không log, cho tới khi Nginx trả 504. Với thời gian chờ hữu hạn, request thất bại nhanh với lỗi rõ ràng (“pool exhausted”), và giám sát nhìn thấy được. Nguyên lý “thất bại nhanh và rõ” sẽ được bàn kỹ ở Chương 5.15.</p>
+      </aside>
+      <h4>Cỡ pool</h4>
+      <p>Tổng số kết nối của mọi process không được vượt <code>max_connections</code>, trừ đi phần dự phòng cho quản trị, migration và job chạy nền:</p>
+      <pre><code>số instance API × pool mỗi instance  +  kết nối của worker  +  dự phòng  ≤  max_connections
+            2      ×        10          +          5          +     10     =  35  ≤  100   ✓</code></pre>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Nhiều kết nối hơn thì database xử lý được nhiều hơn.” <b>Thực tế:</b> database bị giới hạn bởi số nhân CPU và tốc độ đĩa. Khi số truy vấn chạy đồng thời vượt xa số nhân CPU, chúng tranh nhau CPU, khóa và bộ nhớ đệm, và tổng thông lượng thường <em>giảm</em>.
+          Một pool nhỏ làm request xếp hàng ở ứng dụng, nơi việc chờ rẻ. Một pool khổng lồ đẩy hàng đợi vào database, nơi việc chờ đắt. <b>Hệ quả nếu hiểu sai:</b> tăng pool lên 100 khi hệ thống chậm, và làm nó chậm hơn. Tìm truy vấn chậm giữ kết nối quá lâu thuộc Chương 2.7. Chọn cỡ pool khi có nhiều instance và dùng connection pooler thuộc Chương 4.9.</p>
+      </aside>
+      <h4>Đừng giữ kết nối qua lời gọi chậm</h4>
+      <aside class="callout" data-kind="principle">
+        <p><b>Giữ tài nguyên khan hiếm trong thời gian ngắn nhất có thể, và không bao giờ giữ nó trong lúc chờ một thứ không kiểm soát được.</b> Kết nối database và transaction là tài nguyên khan hiếm. Lời gọi LLM (3–20 giây), cổng thanh toán, hay API bên thứ ba là thứ không kiểm soát được.
+          Handler ở phần mở đầu giữ một kết nối trong suốt thời gian chờ LLM. Với pool 10 kết nối và câu trả lời trung bình 8 giây, theo định luật Little (Chương 1.2), process chỉ phục vụ được khoảng 10 / 8 ≈ 1,25 câu hỏi mỗi giây. Câu hỏi thứ 11 cùng lúc, và mọi request đăng nhập hay đọc tài liệu đến sau nó, phải xếp hàng chờ kết nối.
+          Một nhà cung cấp LLM chậm đi đã làm toàn bộ ứng dụng ngừng phục vụ (lan truyền lỗi, Chương 1.1).
+          <br><b>Ngoại lệ:</b> không có ngoại lệ cho transaction. Nếu nghiệp vụ thật sự cần nhất quán qua một lời gọi ngoài, đó là bài toán của Chương 5.17, 5.18, không giải bằng cách giữ transaction lâu.</p>
+      </aside>
+      <p>Cấu trúc đúng là chia thành các đoạn ngắn: đọc và kiểm tra (mượn kết nối, trả ngay); gọi LLM (không giữ kết nối); lưu kết quả (một transaction ngắn).</p>
+      <pre><code>// api/src/shared/db.ts: transaction phải chạy trên CÙNG một kết nối
+export async function withTransaction&lt;T&gt;(fn: (tx: PoolClient) =&gt; Promise&lt;T&gt;): Promise&lt;T&gt; {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();               // luôn trả kết nối, kể cả khi lỗi
+  }
+}</code></pre>
+      <p><code>pool.query(...)</code> mượn một kết nối bất kỳ cho từng câu truy vấn. Vì vậy <code>BEGIN</code>, các câu lệnh và <code>COMMIT</code> chạy qua <code>pool.query</code> có thể rơi vào những kết nối khác nhau, và transaction không có tác dụng. Tài liệu của node-postgres nhấn mạnh điểm này. Hàm <code>withTransaction</code> ở trên gói quy tắc đó lại, để không ai phải nhớ.</p>
+      <aside class="callout" data-kind="practice">
+        <p><b>Luôn dùng truy vấn tham số hóa</b> (<code>$1</code>, <code>$2</code>), không bao giờ ghép giá trị từ request vào chuỗi SQL. Với truy vấn tham số hóa, giá trị được gửi tách khỏi câu lệnh, và database không bao giờ hiểu nó là một phần của câu lệnh. Đây là biện pháp chính chống SQL injection (OWASP Top 10: A03 Injection).
+          Tham số chỉ thay được <em>giá trị</em>, không thay được tên cột hay hướng sắp xếp. Những phần đó phải được chọn từ danh sách cho phép (Chương 1.7, mục 3.4).</p>
+      </aside>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 Xác thực bằng session</h3>
+      <aside class="callout" data-kind="term" data-term="Authentication vs Authorization" data-vi="Xác thực và phân quyền">
+        <p><strong>Xác thực (authentication)</strong> — xác định <em>ai</em> đang gửi request. <strong>Phân quyền (authorization)</strong> — quyết định người đó <em>được làm gì</em> với tài nguyên nào. Xác thực xảy ra một lần mỗi request (tra session). Phân quyền xảy ra ở mọi hành động và mọi đối tượng. Lỗi xác thực trả 401. Lỗi phân quyền trả 403, hoặc 404 khi không được tiết lộ sự tồn tại của tài nguyên.</p>
+      </aside>
+      <p>EAP v0.1 dùng session lưu ở server (Chương 1.3), mang qua các request bằng cookie <code>sid</code> (Chương 1.6). Luồng đăng nhập có năm điểm mà mỗi điểm làm sai đều thành lỗ hổng:</p>
+      <ol>
+        <li><b>Lưu mật khẩu bằng hàm băm chuyên dụng cho mật khẩu.</b> Theo khuyến nghị của OWASP, dùng Argon2id; scrypt, bcrypt và PBKDF2 là các lựa chọn khi có ràng buộc. Các hàm này cố ý chậm và tốn bộ nhớ, có tham số điều chỉnh được, và tự sinh salt.</li>
+        <li><b>Thông báo lỗi chung.</b> “Email hoặc mật khẩu không đúng” cho cả hai trường hợp. Thời gian phản hồi cũng không được để lộ: khi email không tồn tại, vẫn chạy phép kiểm tra trên một giá trị băm giả, để thời gian tương đương.</li>
+        <li><b>Tạo session ID mới khi đăng nhập thành công</b> (<code>req.session.regenerate</code>), chống tấn công cố định session (session fixation): kẻ tấn công cài trước một session ID cho nạn nhân, chờ nạn nhân đăng nhập, rồi dùng chính ID đó.</li>
+        <li><b>Hủy session ở server khi đăng xuất</b> (<code>req.session.destroy</code>), không chỉ xóa cookie ở trình duyệt.</li>
+        <li><b>Giới hạn tần suất đăng nhập</b> theo tài khoản và theo IP, chống đoán mật khẩu hàng loạt (Chương 6.10).</li>
+      </ol>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “Băm mật khẩu bằng SHA-256 kèm salt là đủ an toàn.” <b>Thực tế:</b> SHA-256 được thiết kế để <em>nhanh</em>. Phần cứng chuyên dụng tính được hàng tỉ phép băm SHA-256 mỗi giây, nên khi bảng người dùng bị lộ, phần lớn mật khẩu yếu và trung bình bị dò ra nhanh chóng.
+          Hàm băm mật khẩu cố ý chậm và tốn bộ nhớ, để mỗi lần thử của kẻ tấn công đắt hơn hàng nghìn lần. <b>Hệ quả nếu hiểu sai:</b> một lần lộ database trở thành lần lộ mật khẩu của người dùng, kể cả mật khẩu họ dùng lại ở dịch vụ khác.</p>
+      </aside>
+      <aside class="callout" data-kind="principle">
+        <p><b>Không tự chế cơ chế mật mã.</b> Không tự viết hàm băm mật khẩu, không tự thiết kế định dạng token, không tự cài đặt so sánh chữ ký. Dùng thư viện được kiểm định rộng rãi với cấu hình khuyến nghị, và cập nhật chúng. Lỗi mật mã thường không làm chương trình chạy sai một cách nhìn thấy được: mọi test vẫn qua, cho tới khi có người khai thác.
+          <br><b>Ngoại lệ:</b> không có trong công việc phát triển ứng dụng. Nghiên cứu mật mã là một nghề riêng.</p>
+      </aside>
+      <h4>Session hay token?</h4>
+      <p>Session phù hợp với SPA chạy cùng origin: cookie được trình duyệt gửi tự động, <code>HttpOnly</code> chặn JavaScript đọc, và thu hồi tức thì bằng cách xóa session ở server. Client không phải trình duyệt, như kiosk, bot Teams hay script của tenant, thường dùng <b>token</b> gửi trong header <code>Authorization: Bearer ...</code>.
+        Token có thể là chuỗi ngẫu nhiên mà server tra trong database (opaque token), hoặc token tự chứa thông tin có chữ ký như JWT. Chương này chỉ dùng dạng thứ nhất (Ví dụ 4). JWT, OAuth 2.0 và OpenID Connect thuộc Chương 6.9.</p>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 Xử lý lỗi tập trung</h3>
+      <aside class="callout" data-kind="term" data-term="Operational Error vs Programmer Error" data-vi="Lỗi vận hành và lỗi lập trình">
+        <p><strong>Lỗi vận hành (operational error)</strong> — tình huống lỗi có thể dự đoán trong một chương trình đúng: dữ liệu không hợp lệ, tài nguyên không tồn tại, database tạm thời không kết nối được, nhà cung cấp LLM trả 503. Chúng được xử lý: trả lỗi phù hợp, thử lại, hoặc chuyển phương án. <strong>Lỗi lập trình (programmer error)</strong> — bug: đọc thuộc tính của <code>undefined</code>, gọi hàm sai tham số. Chúng không “xử lý” được lúc chạy, chỉ sửa được bằng cách sửa code.</p>
+      </aside>
+      <p>Mỗi loại lỗi vận hành có một lớp lỗi riêng. Service ném chúng mà không biết gì về HTTP. Một middleware duy nhất ánh xạ chúng sang Problem Details:</p>
+      <pre><code>// api/src/shared/errors.ts
+export class AppError extends Error {
+  constructor(readonly type: string, readonly status: number, message: string,
+              readonly extra: Record&lt;string, unknown&gt; = {}) { super(message); }
+}
+export const notFound = (what: string) =&gt; new AppError("not-found", 404, `${what} không tồn tại.`);
+export const conflict = (type: string, msg: string) =&gt; new AppError(type, 409, msg);
+
+// api/src/shared/error-handler.ts
+export function errorHandler(err: unknown, req: Request, res: Response, next: NextFunction) {
+  if (res.headersSent) return next(err);  // đã bắt đầu stream (Chương 1.6): giao cho Express đóng kết nối
+  const p = toProblem(err);               // AppError → đúng status; ZodError → 400/422; còn lại → 500
+  if (p.status &gt;= 500) req.log.error({ err }, "unhandled error");  // log đầy đủ ở server
+  else req.log.info({ type: p.type, status: p.status }, "request rejected");
+  res.status(p.status).type("application/problem+json").json({
+    type: `https://api.eap.example/problems/${p.type}`,
+    title: p.title, status: p.status,
+    detail: p.status &gt;= 500 ? "Đã có lỗi xảy ra. Vui lòng thử lại." : p.detail,   // không lộ chi tiết nội bộ
+    instance: req.originalUrl, requestId: req.id, ...p.extra,
+  });
+}</code></pre>
+      <aside class="callout" data-kind="principle">
+        <p><b>Lỗi đi theo một đường duy nhất: hoặc được xử lý có chủ đích, hoặc được ném lên tới middleware lỗi. Không bao giờ bị nuốt.</b> Mẫu <code>try { ... } catch (e) { console.log(e); res.json({ success: false }) }</code> vi phạm cả ba điều: mất loại lỗi, mất status code, mất request ID, và log không có ngữ cảnh.
+          Chỉ bắt lỗi khi thật sự làm được gì đó với nó: thử lại, chuyển sang phương án dự phòng, hoặc đổi nó thành một lỗi miền có ý nghĩa hơn.
+          <br><b>Ngoại lệ:</b> ở ranh giới của một tác vụ nền độc lập (một lần gửi email trong outbox, Chương 1.3), bắt lỗi để tác vụ khác vẫn chạy là đúng. Nhưng lỗi vẫn phải được ghi log và đánh dấu.</p>
+      </aside>
+      <p>Với lỗi lập trình nghiêm trọng xảy ra ngoài một request, như <code>uncaughtException</code>, process đang ở trạng thái không xác định. Cách an toàn được tài liệu Node.js khuyến nghị là ghi log rồi để process thoát, và để trình quản lý process khởi động lại (systemd ở Chương 1.9 và 1.11). Đây là lý do process phải stateless (Chương 1.3): chết và khởi động lại không được làm mất dữ liệu.</p>
+    </div>
+
+    <!-- 3.7 -->
+    <div class="concept">
+      <h3>3.7 Log cơ bản và cấu hình</h3>
+      <aside class="callout" data-kind="term" data-term="Structured Logging" data-vi="Log có cấu trúc">
+        <p><strong>Log có cấu trúc (Structured Logging)</strong> — ghi mỗi sự kiện log thành một bản ghi có các trường được đặt tên (thường là một dòng JSON), thay vì một câu văn tự do. Nhờ vậy, công cụ tìm kiếm và tổng hợp lọc được theo trường (<code>tenantId = t_7 AND status &gt;= 500</code>) mà không phải viết biểu thức chính quy.</p>
+      </aside>
+      <pre><code>{"level":"info","time":"2026-12-12T02:14:07.512Z","requestId":"req_5b1e93","tenantId":"t_7",
+ "userId":"u_31","method":"PATCH","path":"/api/v1/documents/d_41","status":412,"durationMs":18,
+ "msg":"request completed"}</code></pre>
+      <p>Mỗi request có ít nhất một dòng log như trên, ghi khi phản hồi kết thúc. Nhờ <code>requestId</code>, có thể gom mọi dòng log của một request, và đối chiếu với mã mà người dùng gửi kèm khi báo lỗi (Chương 1.7). Theo 12-Factor (yếu tố XI), ứng dụng ghi log ra stdout như một luồng sự kiện. Việc thu thập, lưu và tìm kiếm là việc của môi trường chạy (Chương 6.11).</p>
+      <aside class="callout" data-kind="practice">
+        <p><b>Những thứ không được có trong log:</b> mật khẩu, session ID, token, API key; nội dung tài liệu và câu hỏi của người dùng (có thể chứa thông tin cá nhân hoặc bí mật kinh doanh của tenant); toàn bộ prompt gửi tới LLM. Thư viện log thường có tính năng che trường (redaction) theo tên, như <code>password</code> hay <code>authorization</code>. Hãy bật nó, vì sớm muộn sẽ có người log nguyên một object request.
+          Log càng nhiều không có nghĩa là càng tốt. Log có giá trị là log trả lời được câu hỏi khi có sự cố: chuyện gì, của ai, ở đâu, bao lâu.</p>
+      </aside>
+      <p>Cấu hình theo 12-Factor đã được trình bày ở <a href="c03.html">Chương 1.3</a>: mọi giá trị khác nhau giữa các môi trường (<code>DATABASE_URL</code>, <code>SESSION_SECRET</code>, <code>MAX_UPLOAD_MB</code>…) được đọc từ biến môi trường và kiểm tra một lần lúc khởi động bằng <code>loadConfig()</code>. Trong chương này, các thành phần như pool, session hay giới hạn upload đều nhận cấu hình từ đối tượng <code>config</code> đã được kiểm tra, không tự đọc <code>process.env</code> rải rác.</p>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 Pipeline xử lý một request</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  IN["Request từ Nginx<br/>qua 127.0.0.1:3000"] --> MW["Middleware chung<br/>requestId · log · body ≤ 100kb · session"]
+  MW --> RT["Routing<br/>method + đường dẫn"]
+  RT --> AU["requireAuth<br/>có người dùng trong session?"]
+  AU --> C["Controller<br/>parse bằng schema → DTO đầu vào"]
+  C --> S["Service<br/>quyền trên đối tượng · quy tắc nghiệp vụ"]
+  S --> R["Repository<br/>truy vấn có tenantId"]
+  R --> OUT["Controller<br/>DTO đầu ra · status · header"]
+  MW -. "413 / 400" .-> EH["errorHandler<br/>Problem Details + log"]
+  AU -. "401" .-> EH
+  C -. "400 / 422" .-> EH
+  S -. "403 / 404 / 409" .-> EH
+  R -. "lỗi DB → 500 / 503" .-> EH
+  classDef err fill:#fde8e8,stroke:#b42318,color:#1d2026
+  class EH err
+      </pre>
+      <figcaption>Đường chính đi thẳng xuống. Mọi đường lỗi, từ bất kỳ bước nào, hội tụ về một middleware duy nhất.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Sơ đồ cho thấy hai tính chất cần giữ. Thứ nhất, các kiểm tra rẻ và chung (kích thước body, đăng nhập) chạy trước các kiểm tra đắt và riêng (truy vấn database để kiểm tra quyền), nên request xấu bị từ chối sớm với chi phí thấp. Thứ hai, chỉ có một đường lỗi, nên mọi lỗi có cùng định dạng, cùng request ID, và đều được ghi log.
+      Khi thêm một bước mới, như kiểm tra quota hay giới hạn tần suất, câu hỏi thiết kế là: nó nằm ở đâu trên đường chính, và nó đổ lỗi về đâu.</p>
+
+    <h3>4.2 Ba lớp và chiều phụ thuộc</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  HTTP["HTTP controller<br/>SPA · app di động"] --> SVC
+  BOT["Adapter<br/>bot Teams"] --> SVC
+  JOB["Job chạy nền<br/>xử lý lại chỉ mục"] --> SVC
+  SVC["DocumentService<br/>quy tắc · quyền trên đối tượng<br/>ranh giới transaction"]
+  SVC --> REPO["DocumentRepository<br/>SQL · luôn lọc tenant"]
+  SVC --> LLM["LLMClient<br/>embedding"]
+  SVC --> FS["FileStorage<br/>ổ đĩa server"]
+  classDef port fill:#e8eefc,stroke:#3559b7,color:#1d2026
+  class REPO,LLM,FS port
+      </pre>
+      <figcaption>Nhiều cửa vào dùng chung một service. Service phụ thuộc vào các cửa ra qua interface, không phụ thuộc vào HTTP.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Mũi tên chỉ chiều phụ thuộc: lớp trên gọi lớp dưới, lớp dưới không biết lớp trên. Service không import gì từ Express, nên bot và job dùng được nó. Repository không gọi service, nên không có vòng phụ thuộc.
+      <code>LLMClient</code> và <code>FileStorage</code> là interface (Chương 1.1, 1.3), nên service kiểm thử được với bản giả. Đây là dạng đơn giản của ý tưởng mà Chương 3.12 (Ports and Adapters) sẽ làm đầy đủ: các “cửa” của ứng dụng đều là interface, và lõi nghiệp vụ nằm giữa.</p>
+
+    <h3>4.3 Pool cạn vì giữ kết nối trong lúc chờ LLM</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  participant C as 10 request chat
+  participant P as Pool, max 10
+  participant L as Nhà cung cấp LLM
+  participant U as Request đăng nhập
+  C->>P: mượn 10 kết nối, BEGIN
+  C->>L: gọi LLM, chờ 8 giây
+  Note over P: 10/10 kết nối bận nhưng database rảnh
+  U->>P: mượn kết nối
+  Note over U,P: xếp hàng, không có kết nối nào được trả
+  L-->>C: câu trả lời
+  C->>P: COMMIT, trả kết nối
+  P-->>U: cuối cùng mới có kết nối, sau khoảng 8 giây
+      </pre>
+      <figcaption>Database gần như không làm gì, nhưng ứng dụng ngừng phục vụ: tài nguyên khan hiếm bị giữ bởi những request đang chờ một bên thứ ba.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Đây là kiểu sự cố khó chẩn đoán nhất trong chương. Giám sát database cho thấy CPU thấp, truy vấn nhanh. Giám sát ứng dụng cho thấy thời gian phản hồi tăng vọt ở mọi endpoint, kể cả endpoint không liên quan gì tới chat. Chỉ số cần theo dõi là số kết nối đang được mượn và số yêu cầu đang chờ trong pool. node-postgres cung cấp <code>totalCount</code>, <code>idleCount</code>, <code>waitingCount</code>.
+      Sửa đúng là cấu trúc lại code để không giữ kết nối qua lời gọi LLM. Tăng pool chỉ dời ngưỡng sự cố, và đẩy tải sang database.</p>
+
+    <h3>4.4 Đăng nhập bằng session</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  participant B as Trình duyệt
+  participant A as API
+  participant DB as PostgreSQL
+  B->>A: POST /api/v1/auth/login, email và mật khẩu
+  A->>DB: tìm người dùng theo email
+  DB-->>A: user và password_hash, hoặc không có
+  Note over A: argon2 verify, với hash giả nếu không có user
+  alt sai thông tin
+    A-->>B: 401 invalid-credentials, cùng một thông báo
+  else đúng
+    Note over A: regenerate session ID mới
+    A->>DB: lưu session với userId và tenantId
+    A-->>B: 200 kèm Set-Cookie sid, HttpOnly Secure SameSite=Lax
+  end
+      </pre>
+      <figcaption>Hai nhánh trả về khác nhau về kết quả, nhưng không khác nhau về thông báo hay thời gian xử lý, nên kẻ dò tìm không phân biệt được email có tồn tại hay không.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Mỗi bước trong sơ đồ tương ứng với một điểm trong danh sách ở mục 3.5. Lưu ý: session lưu <code>tenantId</code> lấy từ database lúc đăng nhập, không lấy từ bất cứ thứ gì client gửi. Từ đó trở đi, mọi request đọc tenant từ session (Chương 1.4). Session được lưu trong PostgreSQL (Chương 1.3), nên deploy hay khởi động lại API không đăng xuất người dùng.</p>
+
+    <h3>4.5 Dữ liệu qua các ranh giới</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  J1["JSON từ client<br/>không tin cậy"] -- "zod parse" --> I["DTO đầu vào<br/>đúng kiểu, không có trường lạ"]
+  I -- "service" --> D["Đối tượng nghiệp vụ<br/>Document"]
+  D -- "repository" --> ROW["Dòng dữ liệu<br/>có tenant_id, storage_path"]
+  ROW -- "ánh xạ" --> D2["Document"]
+  D2 -- "toDocumentDto" --> O["DTO đầu ra<br/>chỉ trường được công bố"]
+  O --> J2["JSON trả về client"]
+  classDef untrusted fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  class J1 untrusted
+      </pre>
+      <figcaption>Ba hình dạng của cùng một dữ liệu: những gì client được gửi, những gì hệ thống làm việc với, những gì được lưu. Mỗi ranh giới có một bước chuyển đổi tường minh.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Nếu ba hình dạng này là một (cùng một object đi từ <code>req.body</code> thẳng vào câu INSERT, rồi từ dòng SELECT thẳng ra <code>res.json</code>), mọi thay đổi ở một đầu đều lan sang đầu kia. Client điều khiển được những cột nào được ghi (mass assignment). Mọi cột mới đều lộ ra API. Và không đổi được schema database mà không phá vỡ API (Chương 1.7).
+      Các bước chuyển đổi tường minh tốn vài dòng code, đổi lại mỗi đầu tiến hóa độc lập.</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — Cài đặt đăng nhập và API tải tài liệu của EAP v0.1</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> Đội EAP cài đặt hai luồng đầu tiên theo hợp đồng API v1 (Chương 1.7): đăng nhập bằng session, và <code>POST /api/v1/knowledge-bases/{kbId}/documents</code> để tải tài liệu lên. Upload vẫn xử lý đồng bộ như v0.1 (Chương 1.1): trích văn bản, chia đoạn, tạo embedding, lưu. Mục tiêu: đúng cấu trúc ba lớp, không giữ kết nối qua lời gọi ngoài, không lộ dữ liệu.</p>
+    </aside>
+    <p><b>Bước 1 — Cấu hình session.</b></p>
+    <pre><code>// api/src/identity/session.ts
+export const sessionConfig: session.SessionOptions = {
+  name: "sid",
+  secret: config.sessionSecret,           // từ SESSION_SECRET, kiểm tra lúc khởi động (Chương 1.3)
+  store: new PgSessionStore({ pool }),    // session trong PostgreSQL, không dùng MemoryStore
+  resave: false,
+  saveUninitialized: false,               // không tạo session cho người chưa đăng nhập
+  cookie: { httpOnly: true, secure: true, sameSite: "lax", maxAge: 8 * 60 * 60 * 1000 },
+};</code></pre>
+    <p><code>secure: true</code> chỉ hoạt động sau Nginx vì <code>trust proxy</code> đã được đặt (Chương 1.5): Express biết request gốc là HTTPS nhờ header <code>X-Forwarded-Proto</code>.</p>
+    <p><b>Bước 2 — Đăng nhập.</b></p>
+    <pre><code>// api/src/identity/auth.routes.ts
+authRouter.post("/login", loginRateLimit, async (req, res) =&gt; {
+  const input = LoginInput.parse(req.body);                       // email, password
+  const user = await identityService.verifyCredentials(input.email, input.password);
+  if (!user) throw new AppError("invalid-credentials", 401, "Email hoặc mật khẩu không đúng.");
+  await regenerateSession(req);                                    // session ID mới
+  req.session.userId = user.id;
+  req.session.tenantId = user.tenantId;
+  res.json(toMeDto(user));
+});
+
+// api/src/identity/identity.service.ts
+async verifyCredentials(email: string, password: string): Promise&lt;User | null&gt; {
+  const user = await this.users.findByEmail(email.toLowerCase());
+  const hash = user?.passwordHash ?? DUMMY_ARGON2_HASH;            // giữ thời gian xử lý tương đương
+  const ok = await argon2.verify(hash, password);
+  return user &amp;&amp; ok &amp;&amp; user.status === "active" ? user : null;
+}</code></pre>
+    <p><code>findByEmail</code> là ngoại lệ duy nhất của quy tắc “repository luôn nhận <code>tenantId</code>”, vì lúc đăng nhập chưa biết tenant. Ngoại lệ này được đặt tên rõ và ghi chú trong code review, đúng tinh thần “mở là một quyết định nhìn thấy được”.</p>
+    <p><b>Bước 3 — Nhận file.</b> Thư viện multer đọc body <code>multipart/form-data</code>. Cấu hình quan trọng nhất là <em>nơi</em> file được lưu trong lúc nhận:</p>
+    <pre><code>// api/src/documents/upload.ts
+export const uploadSingle = multer({
+  storage: multer.diskStorage({ destination: config.uploadTmpDir }),   // ghi thẳng xuống đĩa
+  limits: { fileSize: config.maxUploadMb * 1024 * 1024, files: 1 },     // vượt → lỗi 413
+}).single("file");</code></pre>
+    <p>Với <code>memoryStorage</code>, toàn bộ file 50 MB nằm trong bộ nhớ process. Tài liệu của multer cảnh báo điều này có thể làm hết bộ nhớ khi có file lớn hoặc nhiều file cùng lúc. Chương 1.9 sẽ phân tích chính sự cố đó ở góc hệ điều hành.</p>
+    <p><b>Bước 4 — Controller.</b></p>
+    <pre><code>// api/src/documents/document.routes.ts
+apiRouter.post("/knowledge-bases/:kbId/documents", uploadSingle, async (req, res) =&gt; {
+  const { kbId } = KbParams.parse(req.params);
+  if (!req.file) throw new AppError("file-required", 400, "Thiếu file tài liệu.");
+  const doc = await documentService.upload(currentUser(req), kbId, {
+    tmpPath: req.file.path, originalName: req.file.originalname, sizeBytes: req.file.size,
+  });
+  res.status(201).location(`/api/v1/documents/${doc.id}`).json(toDocumentDto(doc));
+});</code></pre>
+    <p><code>currentUser(req)</code> trả <code>{ userId, tenantId, role }</code> lấy từ session. Đây là điểm duy nhất mà thông tin danh tính đi từ HTTP vào service.</p>
+    <p><b>Bước 5 — Service: các đoạn ngắn, không giữ kết nối qua lời gọi ngoài.</b></p>
+    <pre><code>// api/src/documents/document.service.ts
+async upload(actor: Actor, kbId: string, file: IncomingFile): Promise&lt;Document&gt; {
+  // (1) Kiểm tra: mỗi truy vấn mượn rồi trả kết nối ngay
+  const kb = await this.kbs.findById(actor.tenantId, kbId);
+  if (!kb) throw notFound("Knowledge base");                      // tenant khác → cũng 404
+  if (!canUpload(actor, kb)) throw new AppError("forbidden", 403, "Bạn không có quyền tải lên.");
+  const used = await this.docs.countByTenant(actor.tenantId);
+  if (used &gt;= actor.plan.maxDocuments) throw new AppError("quota-exceeded", 429, "Đã hết hạn mức tài liệu.");
+
+  // (2) Việc chậm, không giữ kết nối database
+  const storagePath = await this.files.save(actor.tenantId, file.tmpPath);
+  const text = await this.extractor.extract(storagePath);         // có thể vài giây
+  const chunks = chunkText(text);
+  const vectors = await this.llm.embed(chunks.map((c) =&gt; c.text)); // lời gọi ra ngoài
+
+  // (3) Lưu: một transaction ngắn, chỉ gồm các câu INSERT
+  return withTransaction(async (tx) =&gt; {
+    const doc = await this.docs.insert(tx, { tenantId: actor.tenantId, kbId, title: file.originalName,
+                                            storagePath, sizeBytes: file.sizeBytes, status: "ready" });
+    await this.chunks.insertMany(tx, actor.tenantId, doc.id, chunks, vectors);
+    return doc;
+  });
+}</code></pre>
+    <p><b>Kết quả và những gì còn lại.</b> Transaction chỉ còn kéo dài vài chục mili giây thay vì vài chục giây. Lỗi ở bước (2) không để lại dữ liệu dở dang trong database.
+      Còn hai vấn đề có chủ đích để dành cho các chương sau:</p>
+    <ul>
+      <li>Nếu bước (3) thất bại, file đã lưu ở bước (2) thành file mồ côi trên đĩa. Cần một job dọn dẹp, hoặc đảo thứ tự kèm trạng thái <code>processing</code> (Chương 4.13).</li>
+      <li>Kiểm tra quota ở bước (1) và lưu ở bước (3) không nằm trong cùng transaction. Hai upload đồng thời có thể cùng vượt qua kiểm tra. Đây là race condition (Chương 1.10, 2.9).</li>
+    </ul>
+    <p>Đội ghi cả hai vào danh sách nợ kỹ thuật thay vì giả vờ chúng không tồn tại.</p>
+
+    <h3>Ví dụ 2 — E-commerce: cạn pool vì giữ transaction khi gọi cổng thanh toán</h3>
+    <p><b>Bối cảnh.</b> Luồng thanh toán của một trang thương mại điện tử:</p>
+    <ol>
+      <li><code>BEGIN</code>.</li>
+      <li>Khóa các dòng tồn kho bằng <code>SELECT ... FOR UPDATE</code>.</li>
+      <li>Gọi API của cổng thanh toán.</li>
+      <li>Trừ kho, tạo đơn hàng.</li>
+      <li><code>COMMIT</code>.</li>
+    </ol>
+    <p>Bình thường, cổng trả lời trong 1–2 giây. Pool có 20 kết nối.</p>
+    <p><b>Sự cố.</b> Trong một đợt khuyến mãi, cổng thanh toán chậm lại, mỗi lời gọi mất khoảng 25 giây. Hai hiện tượng xảy ra cùng lúc:</p>
+    <ul>
+      <li>20 kết nối nhanh chóng bị giữ bởi các thanh toán đang chờ, nên trang danh sách sản phẩm và giỏ hàng, vốn không liên quan tới thanh toán, cũng ngừng phản hồi.</li>
+      <li>Các dòng tồn kho của sản phẩm khuyến mãi bị khóa suốt 25 giây, nên những lần thanh toán khác cho cùng sản phẩm phải chờ khóa, kéo dài thêm hàng đợi.</li>
+    </ul>
+    <p>Một bên thứ ba chậm đã làm toàn bộ cửa hàng ngừng bán.</p>
+    <p><b>Thiết kế lại:</b></p>
+    <ol>
+      <li><b>Giữ chỗ:</b> transaction ngắn, trừ kho tạm và tạo đơn ở trạng thái <code>awaiting_payment</code>, kèm thời hạn giữ chỗ.</li>
+      <li><b>Thanh toán:</b> gọi cổng <em>ngoài</em> transaction, với timeout rõ ràng và khóa idempotency gửi kèm (Chương 1.7), để lần thử lại không trừ tiền hai lần.</li>
+      <li><b>Xác nhận:</b> transaction ngắn chuyển đơn sang <code>paid</code>. Nếu thanh toán thất bại hoặc quá hạn giữ chỗ, một transaction khác hoàn kho.</li>
+    </ol>
+    <p><b>Bài học.</b> Một transaction kéo dài qua lời gọi mạng giữ hai loại tài nguyên: kết nối và khóa. Tách thành các bước ngắn đòi hỏi mô hình hóa trạng thái trung gian (đơn chờ thanh toán) và bước bù trừ (hoàn kho). Đây là ý tưởng của mẫu Saga, sẽ học ở Chương 5.18. Cái giá của thiết kế đúng là độ phức tạp nghiệp vụ tăng lên, nhưng đó là độ phức tạp cốt lõi của bài toán (Chương 1.1), trước đây bị giấu đi chứ không mất đi.</p>
+
+    <h3>Ví dụ 3 — Hệ thống xác thực: lộ người dùng qua thông báo lỗi và thời gian</h3>
+    <p><b>Bối cảnh.</b> Một dịch vụ SaaS nhỏ có trang đăng nhập trả “Email không tồn tại” hoặc “Mật khẩu không đúng”, và trang quên mật khẩu trả “Chúng tôi đã gửi email” hoặc “Không tìm thấy tài khoản”.</p>
+    <p><b>Vấn đề.</b> Kẻ tấn công thử một danh sách email lấy từ một vụ lộ dữ liệu khác, và biết chính xác ai có tài khoản (lộ người dùng, user enumeration). Với danh sách đó, họ thử mật khẩu từ các vụ lộ khác (credential stuffing).
+      Sau khi thông báo được sửa thành chung chung, lỗ hổng vẫn còn qua <b>thời gian phản hồi</b>. Với email không tồn tại, server trả lời ngay, khoảng 5 ms. Với email tồn tại, server chạy hàm băm mật khẩu, khoảng 80 ms. Sự khác biệt đo được dễ dàng qua mạng.</p>
+    <p><b>Sửa:</b></p>
+    <ul>
+      <li>Thông báo chung cho đăng nhập.</li>
+      <li>Trang quên mật khẩu luôn trả “Nếu email tồn tại, chúng tôi đã gửi hướng dẫn”. Việc gửi email chạy nền, để thời gian phản hồi không phụ thuộc vào kết quả.</li>
+      <li>Luôn chạy hàm băm, kể cả khi không có người dùng, như Ví dụ 1.</li>
+      <li>Giới hạn tần suất theo IP và theo tài khoản.</li>
+      <li>Cân nhắc kiểm tra mật khẩu với danh sách mật khẩu đã bị lộ khi người dùng đặt mật khẩu.</li>
+    </ul>
+    <p>Trang đăng ký là nơi khó che nhất (“email đã được dùng”). Các khuyến nghị của OWASP bàn các cách đánh đổi giữa trải nghiệm và bảo mật ở đó.</p>
+    <p><b>Bài học.</b> Bảo mật không chỉ nằm ở “có kiểm tra hay không”. Nó còn nằm ở việc kẻ tấn công quan sát được gì: thông báo, status code, thời gian, kích thước phản hồi. Mỗi khác biệt quan sát được là một kênh rò rỉ thông tin (Chương 6.8).</p>
+
+    <h3>Ví dụ 4 — Floor Map kiosk: xác thực thiết bị bằng token</h3>
+    <p><b>Bối cảnh.</b> 40 kiosk gọi API đồng bộ (Chương 1.7). Kiosk không có người đăng nhập, không có trình duyệt để giữ cookie theo kiểu thông thường, và chạy ở nơi công cộng (Chương 1.4).</p>
+    <p><b>Thiết kế:</b></p>
+    <ul>
+      <li><b>Cấp token:</b> mỗi kiosk nhận một token ngẫu nhiên riêng (ví dụ 32 byte từ bộ sinh số ngẫu nhiên an toàn cho mật mã), cấp lúc cài đặt và lưu trong vùng bảo vệ của thiết bị.</li>
+      <li><b>Gửi token:</b> kiosk gửi <code>Authorization: Bearer &lt;token&gt;</code>.</li>
+      <li><b>Lưu ở server:</b> server lưu <em>giá trị băm</em> của token, kèm mã kiosk, trung tâm thương mại, và quyền (chỉ đọc dữ liệu bản đồ).</li>
+      <li><b>Thu hồi:</b> mất một kiosk thì thu hồi token của riêng kiosk đó.</li>
+    </ul>
+    <aside class="callout" data-kind="foundation">
+      <p><b>Vì sao token được băm bằng SHA-256 còn mật khẩu thì không được?</b> Hàm băm chậm bảo vệ mật khẩu vì mật khẩu do người chọn, có ít entropy, nên đoán được. Một token 32 byte ngẫu nhiên có 256 bit entropy: không có danh sách nào để đoán, và thử ngẫu nhiên là bất khả thi kể cả với hàm băm nhanh.
+        Vì vậy băm token bằng SHA-256 là đủ, và cho phép tra cứu nhanh ở mỗi request. Quy tắc không phải là “luôn dùng hàm băm chậm”, mà là hiểu hàm băm bảo vệ điều gì trước kẻ tấn công nào.</p>
+    </aside>
+    <p>Middleware xác thực của API đồng bộ kiosk là một nhánh riêng: nó đọc header <code>Authorization</code> thay vì cookie, và đưa vào request một “actor” kiểu thiết bị. Service phía sau vẫn nhận một <code>Actor</code> chung, kiểm tra quyền như mọi actor khác. Cách xác thực khác nhau ở cửa vào, nhưng logic phân quyền dùng chung, đúng như sơ đồ 4.2.</p>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Đánh giá cấu trúc backend của EAP v0.1: <b>middleware chung + controller/service/repository theo từng tính năng + schema ở ranh giới + DTO + một middleware lỗi</b>.</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Mỗi loại kiểm tra có một chỗ cố định, nên review biết phải nhìn đâu.</li>
+          <li>Mặc định an toàn: route mới tự yêu cầu đăng nhập; cột mới không tự lộ; truy vấn mới bắt buộc có tenant.</li>
+          <li>Logic nghiệp vụ dùng chung cho SPA, app di động, bot và job.</li>
+          <li>Kiểm thử từng lớp ở mức phù hợp.</li>
+          <li>Lỗi nhất quán, có request ID, có log.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Nhiều file và hàm ánh xạ hơn so với một handler gộp.</li>
+          <li>Thao tác đọc đơn giản đi qua các lớp gần như rỗng.</li>
+          <li>Cần kỷ luật: một lần đặt SQL trong controller “cho nhanh” sẽ được bắt chước.</li>
+          <li>Ranh giới giữa “kiểm tra ở schema” và “quy tắc trong service” đôi khi phải thảo luận.</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>Cấu trúc không ngăn được lỗi logic trong chính quy tắc nghiệp vụ, hay race condition giữa các request (Chương 1.10, 2.9).</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Thấp khi dựng từ đầu; cao nếu phải tái cấu trúc một codebase đã gộp.</td></tr>
+        <tr><td>Độ phức tạp</td><td>Thấp về khái niệm; phần khó là giữ nhất quán qua thời gian.</td></tr>
+        <tr><td>Khả năng mở rộng quy mô</td><td>Process stateless, pool có giới hạn: thêm instance được, miễn tổng kết nối nằm trong giới hạn của database.</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Tốt. Thay đổi khu trú theo lớp và theo tính năng.</td></tr>
+        <tr><td>Khi nào không phù hợp</td><td>Script nhỏ dùng một lần; prototype vứt đi; dịch vụ chỉ có một hai endpoint không có nghiệp vụ.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 Cách truy cập dữ liệu</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>SQL viết tay + driver</th><th>Query builder</th><th>ORM</th></tr></thead>
+      <tbody>
+        <tr><td>Kiểm soát câu truy vấn</td><td>Hoàn toàn</td><td>Cao</td><td>Thấp hơn; truy vấn được sinh ra</td></tr>
+        <tr><td>Lượng code lặp</td><td>Nhiều (ánh xạ tay)</td><td>Trung bình</td><td>Ít</td></tr>
+        <tr><td>An toàn kiểu</td><td>Phụ thuộc công cụ hỗ trợ</td><td>Thường tốt</td><td>Tốt</td></tr>
+        <tr><td>Rủi ro điển hình</td><td>Lặp code, sai ánh xạ</td><td>Trừu tượng thêm một lớp</td><td>N+1 ẩn, tải lười ngoài ý muốn, entity bị trả thẳng ra API</td></tr>
+        <tr><td>Phù hợp khi</td><td>Đội vững SQL, truy vấn phức tạp (như tìm vector)</td><td>Cân bằng giữa kiểm soát và tiện</td><td>Nhiều CRUD, đội ưu tiên tốc độ phát triển</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="opinion">
+      <p>EAP v0.1 dùng SQL viết tay qua <code>pg</code>, vì truy vấn quan trọng nhất (tìm đoạn văn bản gần nhất theo vector, lọc theo tenant và knowledge base) cần được kiểm soát chặt, và đội cần học SQL cho Phần II. Đây là lựa chọn theo bối cảnh, không phải phán quyết chung. Dù dùng công cụ nào, repository vẫn là nơi duy nhất chạm database, và tenant vẫn là tham số bắt buộc. Lựa chọn công cụ nằm sau ranh giới đó, nên đổi được.</p>
+    </aside>
+
+    <h3>7.2 Phân lớp hay handler gộp</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Handler gộp (mọi thứ trong route)</th><th>Controller / Service / Repository</th></tr></thead>
+      <tbody>
+        <tr><td>Tốc độ viết endpoint đầu tiên</td><td>Nhanh</td><td>Chậm hơn một chút</td></tr>
+        <tr><td>Tái dùng logic cho kênh khác</td><td>Phải chép</td><td>Dùng chung</td></tr>
+        <tr><td>Kiểm thử quy tắc nghiệp vụ</td><td>Phải dựng HTTP và database</td><td>Kiểm thử service với bản giả</td></tr>
+        <tr><td>Bảo đảm quy tắc tenant</td><td>Dựa vào trí nhớ của từng người</td><td>Cưỡng chế qua chữ ký của repository</td></tr>
+        <tr><td>Phù hợp khi</td><td>Prototype, dịch vụ rất nhỏ</td><td>Mọi hệ thống sẽ sống lâu và có nhiều người sửa</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.3 Thư viện schema hay kiểm tra viết tay</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Thư viện schema (zod và tương tự)</th><th>Viết tay</th></tr></thead>
+      <tbody>
+        <tr><td>Kiểu và kiểm tra đồng bộ</td><td>Có, sinh từ một định nghĩa</td><td>Phải tự giữ đồng bộ</td></tr>
+        <tr><td>Thông báo lỗi theo trường</td><td>Có sẵn, ánh xạ được sang <code>errors[]</code> của Problem Details</td><td>Tự xây</td></tr>
+        <tr><td>Sinh đặc tả OpenAPI</td><td>Có công cụ hỗ trợ</td><td>Không</td></tr>
+        <tr><td>Chi phí</td><td>Thêm một dependency (Chương 1.3)</td><td>Code lặp, dễ sót trường hợp</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: Ghép giá trị vào chuỗi SQL</h3>
+    <p><b>Biểu hiện:</b> <code>`... WHERE id = '${req.params.id}'`</code>. <b>Vì sao sai:</b> giá trị từ client trở thành một phần câu lệnh. <b>Hậu quả:</b> SQL injection: đọc, sửa, xóa dữ liệu của mọi tenant. <b>Cách tránh:</b> truy vấn tham số hóa; danh sách cho phép cho tên cột và hướng sắp xếp; công cụ phân tích tĩnh trong CI.</p>
+
+    <h3>Sai lầm 2: Giữ kết nối hoặc transaction qua lời gọi chậm</h3>
+    <p><b>Biểu hiện:</b> <code>BEGIN</code>, gọi LLM hoặc cổng thanh toán, <code>COMMIT</code>. <b>Vì sao sai:</b> tài nguyên khan hiếm bị giữ trong lúc chờ một bên thứ ba. <b>Hậu quả:</b> pool cạn, toàn bộ ứng dụng ngừng phục vụ khi bên thứ ba chậm (Ví dụ 2, sơ đồ 4.3).
+      <b>Cách tránh:</b> chia thành đọc – gọi ngoài – ghi; transaction chỉ chứa thao tác database; theo dõi <code>waitingCount</code> của pool.</p>
+
+    <h3>Sai lầm 3: Tin kiểu TypeScript thay cho kiểm tra lúc chạy</h3>
+    <p><b>Biểu hiện:</b> <code>const input = req.body as CreateInput</code>. <b>Vì sao sai:</b> ép kiểu không kiểm tra gì. <b>Hậu quả:</b> 500 thay cho 400; mass assignment; dữ liệu rác vào database. <b>Cách tránh:</b> parse bằng schema ở ranh giới; <code>.strict()</code> để từ chối trường lạ.</p>
+
+    <h3>Sai lầm 4: Nuốt lỗi</h3>
+    <p><b>Biểu hiện:</b> <code>catch (e) { console.log(e); res.json({ success: false }) }</code>. <b>Vì sao sai:</b> mất loại lỗi, status code, ngữ cảnh; kết nối có thể không được trả lại. <b>Hậu quả:</b> giám sát báo xanh trong lúc người dùng gặp lỗi; không truy vết được.
+      <b>Cách tránh:</b> ném lỗi miền, xử lý ở một middleware; <code>finally</code> để giải phóng tài nguyên; chỉ bắt khi làm được gì đó với lỗi.</p>
+
+    <h3>Sai lầm 5: Trả thẳng dòng dữ liệu hoặc entity ra API</h3>
+    <p><b>Biểu hiện:</b> <code>res.json(rows[0])</code>. <b>Vì sao sai:</b> mọi cột, kể cả cột thêm sau này, đều lộ ra. <b>Hậu quả:</b> lộ <code>password_hash</code>, đường dẫn nội bộ, cờ quản trị; schema database bị khóa bởi hợp đồng API. <b>Cách tránh:</b> DTO đầu ra tường minh cho mọi phản hồi.</p>
+
+    <h3>Sai lầm 6: Tự chế hoặc chọn sai cơ chế bảo mật</h3>
+    <p><b>Biểu hiện:</b> băm mật khẩu bằng MD5 hoặc SHA-256; không đổi session ID khi đăng nhập; thông báo lỗi phân biệt “email không tồn tại”. <b>Vì sao sai:</b> mỗi điểm là một kỹ thuật tấn công đã biết. <b>Hậu quả:</b> lộ mật khẩu khi lộ database; chiếm phiên; dò danh sách người dùng.
+      <b>Cách tránh:</b> Argon2id qua thư viện chuẩn; làm theo OWASP Authentication và Session Management Cheat Sheet; review bảo mật cho mọi thay đổi ở luồng đăng nhập.</p>
+
+    <h3>Sai lầm 7: Log dữ liệu nhạy cảm</h3>
+    <p><b>Biểu hiện:</b> <code>logger.info({ body: req.body })</code> ở endpoint đăng nhập; log toàn bộ prompt kèm tài liệu của tenant. <b>Vì sao sai:</b> log được sao chép, lưu lâu và nhiều người đọc được hơn database. <b>Hậu quả:</b> lộ mật khẩu và dữ liệu khách hàng qua kênh ít được bảo vệ nhất.
+      <b>Cách tránh:</b> che trường theo tên; log định danh (ID) thay vì nội dung; review cấu hình log như review code bảo mật.</p>
+
+    <h3>Sai lầm 8: Pool lớn để “cho chắc”</h3>
+    <p><b>Biểu hiện:</b> <code>max: 100</code> trên mỗi instance. <b>Vì sao sai:</b> thêm instance là vượt <code>max_connections</code>; database quá tải vì tranh chấp. <b>Hậu quả:</b> lỗi “too many clients” khi scale, hoặc database chậm hơn. <b>Cách tránh:</b> tính tổng kết nối theo số instance; pool nhỏ kèm thời gian chờ mượn hữu hạn; đo trước khi tăng.</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Liệt kê các bước trong vòng đời một request của EAP. Vì sao middleware xử lý lỗi phải đăng ký cuối cùng, và vì sao <code>requireAuth</code> được gắn cho cả nhóm route thay vì gọi trong từng handler?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Xếp mỗi việc sau vào controller, service hoặc repository, kèm lý do: (a) trả 201 kèm header <code>Location</code>; (b) kiểm tra knowledge base thuộc tenant hiện tại; (c) <code>WHERE tenant_id = $1</code>; (d) “không được xóa tài liệu đang xử lý”; (e) mở và đóng transaction; (f) parse <code>req.body</code> bằng schema.</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt kiểm tra hình dạng dữ liệu và quy tắc nghiệp vụ. Vì sao kiểu TypeScript không thay được kiểm tra lúc chạy? Phân biệt lỗi vận hành và lỗi lập trình, và cách xử lý mỗi loại.</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Giải thích vì sao không được giữ kết nối database trong lúc gọi LLM. Với pool 10 kết nối và lời gọi LLM trung bình 8 giây, hệ thống phục vụ được tối đa bao nhiêu câu hỏi mỗi giây, và điều gì xảy ra với các endpoint khác?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Vì sao mật khẩu phải băm bằng hàm chậm như Argon2id, trong khi token ngẫu nhiên 32 byte của kiosk chỉ cần SHA-256? Nguyên lý chung đằng sau hai lựa chọn là gì?</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Đội chạy 3 instance API, mỗi instance pool <code>max: 40</code>, cùng một worker có pool 10. Khi deploy instance thứ ba, log báo lỗi PostgreSQL “sorry, too many clients already”. Phân tích và đề xuất cách sửa.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Một dự án khác của công ty dùng Express 4. Người dùng báo một số request “quay mãi rồi lỗi 504”. Log không có dòng lỗi nào cho các request đó, nhưng có cảnh báo về promise bị reject mà không được xử lý. Phân tích nguyên nhân và cách sửa.</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Một thành viên đề xuất bỏ lớp service và repository, viết SQL ngay trong route handler, “vì EAP còn nhỏ và phân lớp làm chậm”. Đánh giá đề xuất này.</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p>Listener và phân tích HTTP → middleware chung (requestId, log, body có giới hạn, session) → routing → xác thực → kiểm tra dữ liệu → phân quyền → logic nghiệp vụ → truy cập dữ liệu → tuần tự hóa → xử lý lỗi.</p>
+        <p>Express chạy middleware theo thứ tự đăng ký. Middleware lỗi (bốn tham số) chỉ nhận được lỗi từ những bước đứng trước nó, nên phải đặt cuối để bắt lỗi từ mọi route.</p>
+        <p>Gắn <code>requireAuth</code> cho cả nhóm làm cho mặc định là “đóng”: route mới tự động yêu cầu đăng nhập. Nếu mỗi handler tự gọi, một lần quên là một endpoint công khai ngoài ý muốn. Endpoint công khai có chủ đích đặt trong router riêng để quyết định “mở” nhìn thấy được.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <p>(a) Controller: status code và header là chi tiết HTTP. (b) Service: kiểm tra quyền trên đối tượng là quy tắc nghiệp vụ, cần đọc dữ liệu; repository chỉ cung cấp truy vấn có tenant. (c) Repository: chi tiết SQL, và là nơi cưỡng chế tenant. (d) Service: quy tắc nghiệp vụ dựa trên trạng thái. (e) Service: service biết những thao tác nào phải cùng thành công hoặc cùng thất bại; repository nhận <code>tx</code> làm tham số. (f) Controller: phân tích dữ liệu ở ranh giới HTTP.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <p><b>Hình dạng:</b> dữ liệu có đúng kiểu, đủ trường, trong giới hạn không. Kiểm tra được mà không cần trạng thái hệ thống, nên làm ở ranh giới. <b>Quy tắc nghiệp vụ:</b> cần trạng thái (trùng tên, đang xử lý, hết quota), nên làm trong service.</p>
+        <p>Kiểu TypeScript bị xóa khi biên dịch. Lúc chạy, <code>req.body</code> là dữ liệu tùy ý từ client, và ép kiểu không kiểm tra gì.</p>
+        <p><b>Lỗi vận hành:</b> có thể dự đoán trong chương trình đúng (404, 409, database tạm lỗi). Xử lý bằng lỗi miền, thử lại hoặc phương án dự phòng. <b>Lỗi lập trình:</b> là bug. Trong một request: trả 500 kèm requestId, ghi log đầy đủ để sửa code. Ngoài request (<code>uncaughtException</code>): ghi log và để process thoát rồi khởi động lại.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p>Kết nối là tài nguyên khan hiếm. Trong lúc chờ LLM, database không làm gì nhưng kết nối không ai dùng được. Theo định luật Little: thông lượng tối đa ≈ số kết nối / thời gian giữ = 10 / 8 ≈ 1,25 câu hỏi mỗi giây.</p>
+        <p>Khi số câu hỏi đồng thời vượt 10, mọi request cần database, kể cả đăng nhập và đọc tài liệu, phải xếp hàng chờ kết nối. Với thời gian chờ mặc định vô hạn, chúng treo cho tới khi Nginx trả 504. Một nhà cung cấp LLM chậm làm cả ứng dụng ngừng phục vụ. Sửa: không giữ kết nối qua lời gọi LLM; transaction chỉ bao các thao tác ghi cuối cùng.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p>Mật khẩu do người chọn, có ít entropy, nên kẻ tấn công có bảng băm sẽ đoán theo từ điển và mẫu phổ biến. Hàm chậm làm mỗi lần đoán đắt lên nhiều bậc. Token 32 byte ngẫu nhiên có 256 bit entropy, nên không có gì để đoán. Hàm nhanh vẫn an toàn, và cho phép tra cứu ở mỗi request mà không tốn CPU.</p>
+        <p>Nguyên lý chung: chọn cơ chế dựa trên mô hình kẻ tấn công (họ có gì, họ thử gì), không theo quy tắc thuộc lòng. Và dùng thư viện chuẩn cho cả hai.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <p><b>Phân tích:</b> 3 × 40 + 10 = 130 kết nối có thể được mở, vượt <code>max_connections</code> mặc định 100. Với hai instance (90 kết nối) hệ thống chạy được, nhưng chỉ vì chưa bao giờ dùng hết, và không còn chỗ cho quản trị viên hay migration.</p>
+        <p><b>Sửa:</b> giảm pool, ví dụ mỗi instance 15: 3 × 15 + 10 + 10 dự phòng = 65. Đặt <code>connectionTimeoutMillis</code> hữu hạn. Đo <code>waitingCount</code> để biết pool có thật sự thiếu không. Nếu thiếu thật, trước khi nâng <code>max_connections</code> (mỗi kết nối là một process của PostgreSQL), kiểm tra có giữ kết nối quá lâu không (câu 4). Về lâu dài, cân nhắc một connection pooler đứng trước database (Chương 4.9).</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p><b>Nguyên nhân:</b> Express 4 không chuyển lỗi từ handler <code>async</code> tới middleware lỗi. Khi promise bị reject, không ai gọi <code>next(err)</code> hay gửi phản hồi. Request không bao giờ được trả lời, nên Nginx hết thời gian chờ và trả 504. Lỗi chỉ hiện ra dưới dạng cảnh báo unhandled rejection, không có request ID hay ngữ cảnh. Kết nối database mượn trong handler có thể cũng không được trả lại.</p>
+        <p><b>Sửa:</b> nâng cấp lên Express 5, vốn tự chuyển promise bị reject tới middleware lỗi. Nếu chưa nâng cấp được, bọc mọi handler async bằng hàm <code>asyncHandler(fn)</code> gọi <code>next(err)</code> khi lỗi, và thêm quy tắc lint để không ai quên. Dùng <code>finally</code> để giải phóng tài nguyên.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p><b>Điểm hợp lý:</b> phân lớp không nên là thủ tục. Lớp rỗng chỉ chuyển tiếp là chi phí thật. Với vài endpoint đọc đơn giản, service mỏng là đủ.</p>
+        <p><b>Điểm không hợp lý:</b></p>
+        <ul>
+          <li>EAP không còn “nhỏ” theo nghĩa quan trọng. Nó đa tenant, nên mỗi truy vấn thiếu điều kiện tenant là một sự cố lộ dữ liệu, và repository là chỗ cưỡng chế quy tắc này.</li>
+          <li>Logic đã được dùng từ nhiều kênh: SPA, app di động, bot, job.</li>
+          <li>Đội có 6 người và sẽ đông hơn. Một handler gộp chạy được rồi sẽ được chép làm mẫu.</li>
+          <li>Phân lớp không “làm chậm” lúc chạy theo cách đo được. Chi phí của nó là vài file, và tiết kiệm được nhiều thời gian khi review và kiểm thử.</li>
+        </ul>
+        <p><b>Kết luận:</b> giữ ba lớp, nhưng cho phép service mỏng với thao tác đơn giản. Không tạo lớp chỉ để đủ bộ. Đưa quy tắc “chỉ repository được import <code>pg</code>” vào kiểm tra tự động (Chương 3.8), để cấu trúc không phụ thuộc vào trí nhớ.</p>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>Handler gửi tin nhắn ở phần mở đầu chương đã lên staging. Đầy đủ hơn, nó còn có các dòng sau:</p>
+      <pre><code>logger.info("LLM call", { prompt, apiKey: config.llmApiKey });
+const tenantId = req.body.tenantId;
+const docs = await client.query(
+  `SELECT * FROM chunks WHERE tenant_id = '${tenantId}' ORDER BY embedding &lt;-&gt; '${vec}' LIMIT 5`);</code></pre>
+      <p>Đội dự định chạy 2 instance API và 1 worker trên cùng một PostgreSQL (<code>max_connections</code> = 100). Endpoint phải tuân theo hợp đồng của Chương 1.6 và 1.7: <code>Idempotency-Key</code>, stream qua SSE khi <code>Accept: text/event-stream</code>, 201 khi <code>Accept: application/json</code>.</p>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Liệt kê mọi vấn đề của handler, phân loại và xếp theo mức độ nghiêm trọng.</li>
+        <li>Tái cấu trúc thành controller, service, repository, với hợp đồng rõ ràng giữa các lớp.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>Không giữ kết nối database qua lời gọi LLM.</li>
+        <li>Service không được biết về HTTP, SSE hay Express, để bot Teams dùng lại được.</li>
+        <li>Mọi truy vấn có điều kiện tenant lấy từ session.</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li>Bảng vấn đề: vấn đề, loại (bảo mật, tài nguyên, hợp đồng, vận hành), hậu quả, mức độ.</li>
+        <li>Chữ ký của <code>ChatService.ask(...)</code>, và cách service trả kết quả từng phần để controller stream được mà service không biết về SSE.</li>
+        <li>Các bước của <code>ask</code>, chỉ rõ bước nào mượn kết nối, bước nào gọi ra ngoài, transaction gồm gì.</li>
+        <li>Cỡ pool cho 2 instance và 1 worker, kèm cấu hình <code>connectionTimeoutMillis</code> và lý do.</li>
+        <li>Một dòng log mẫu cho request này, chỉ rõ những gì không được log.</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2–L3):</b> nhận ra SQL injection, tenant từ body, lộ API key trong log, giữ transaction qua LLM, nuốt lỗi; tách được ba lớp.</li>
+        <li><b>Tốt (L3):</b> service trả async iterator hoặc callback sự kiện, controller chuyển thành SSE hoặc gom thành JSON; transaction chỉ bao thao tác lưu; cỡ pool tính đúng kèm dự phòng.</li>
+        <li><b>Xuất sắc (L4):</b> kiểm tra quyền trên hội thoại trước khi mở stream; xử lý hủy (<code>AbortSignal</code> truyền vào service); idempotency được kiểm tra trước lời gọi LLM; nhận ra việc lưu câu hỏi của người dùng và câu trả lời là hai thời điểm khác nhau, và câu trả lời dở dang cần một trạng thái.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>Đọc lại handler theo từng bước của bảng vòng đời ở mục 3.1: bước nào bị thiếu, bước nào sai chỗ?</li>
+        <li>Muốn service không biết SSE, hãy để nó “phát ra” các sự kiện miền (token, citation, done), và để controller quyết định đóng gói chúng thành gì.</li>
+        <li>Câu hỏi của người dùng nên được lưu trước hay sau khi gọi LLM? Nếu LLM lỗi giữa chừng thì lịch sử hội thoại trông thế nào?</li>
+        <li>Tìm vector cũng là truy vấn có tham số: vector được truyền như một giá trị.</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>1. Bảng vấn đề (nghiêm trọng nhất trước).</b></p>
+      <table>
+        <thead><tr><th>Vấn đề</th><th>Loại</th><th>Hậu quả</th></tr></thead>
+        <tbody>
+          <tr><td>SQL ghép chuỗi (<code>id</code>, <code>tenantId</code>, vector)</td><td>Bảo mật</td><td>Injection, đọc dữ liệu mọi tenant</td></tr>
+          <tr><td><code>tenantId</code> lấy từ body</td><td>Bảo mật</td><td>Đọc tài liệu của tenant khác (Chương 1.4)</td></tr>
+          <tr><td>Không kiểm tra hội thoại thuộc người dùng</td><td>Bảo mật</td><td>BOLA: ghi vào hội thoại của người khác</td></tr>
+          <tr><td>Log API key và toàn bộ prompt</td><td>Bảo mật</td><td>Lộ secret và dữ liệu tenant qua hệ thống log; phải thu hồi key ngay</td></tr>
+          <tr><td>Giữ kết nối và transaction qua lời gọi LLM</td><td>Tài nguyên</td><td>Cạn pool, ngừng phục vụ toàn ứng dụng</td></tr>
+          <tr><td>Không <code>release</code> khi lỗi</td><td>Tài nguyên</td><td>Rò kết nối, pool cạn dần sau mỗi lỗi</td></tr>
+          <tr><td>Không kiểm tra <code>content</code></td><td>Hợp đồng</td><td>Câu hỏi rỗng hoặc hàng MB gửi thẳng tới LLM, tốn tiền</td></tr>
+          <tr><td>Trả dòng <code>conversations</code> thay vì tin nhắn</td><td>Hợp đồng</td><td>Sai hợp đồng, lộ cột nội bộ</td></tr>
+          <tr><td>Nuốt lỗi, trả 200</td><td>Vận hành</td><td>Không thấy lỗi trong giám sát, không truy vết được</td></tr>
+          <tr><td>Không idempotency, không streaming, không hủy</td><td>Hợp đồng</td><td>Tin nhắn trùng; trải nghiệm chậm; tốn tiền khi người dùng đóng tab</td></tr>
+        </tbody>
+      </table>
+      <p><b>2. Chữ ký.</b></p>
+      <pre><code>type AskEvent =
+  | { type: "token"; text: string }
+  | { type: "citation"; documentId: string; page: number }
+  | { type: "done"; messageId: string; usage: { inputTokens: number; outputTokens: number } };
+
+interface ChatService {
+  ask(actor: Actor, conversationId: string, input: AskInput,
+      opts: { idempotencyKey: string; signal: AbortSignal }): AsyncIterable&lt;AskEvent&gt;;
+}</code></pre>
+      <p>Controller SSE lặp qua các sự kiện và ghi <code>event:/data:</code> (Chương 1.6). Controller JSON và bot Teams lặp qua để gom văn bản, rồi trả 201 với tin nhắn hoàn chỉnh. Service không biết hai cách đóng gói này.</p>
+      <p><b>3. Các bước của <code>ask</code>.</b></p>
+      <ol>
+        <li><b>[mượn – trả]</b> Tìm hội thoại theo <code>(tenantId, conversationId)</code> và kiểm tra người dùng là chủ; không có thì báo 404. Kiểm tra quota.</li>
+        <li><b>[transaction ngắn]</b> Ghi nhận khóa idempotency. Khóa đã xong thì trả kết quả đã lưu; đang xử lý thì báo 409. Đồng thời lưu tin nhắn của người dùng, và tạo tin nhắn trả lời ở trạng thái <code>generating</code>.</li>
+        <li><b>[gọi ngoài]</b> Tạo embedding cho câu hỏi.</li>
+        <li><b>[mượn – trả]</b> Tìm đoạn văn bản gần nhất: <code>WHERE tenant_id = $1 AND knowledge_base_id = $2 ORDER BY embedding &lt;-&gt; $3 LIMIT 5</code>, vector truyền như tham số.</li>
+        <li><b>[gọi ngoài, có <code>signal</code>]</b> Gọi LLM với stream, phát sự kiện <code>token</code>, rồi <code>citation</code>.</li>
+        <li><b>[transaction ngắn]</b> Cập nhật tin nhắn trả lời (<code>complete</code>, hoặc <code>cancelled</code>/<code>failed</code> kèm phần đã có), ghi usage, đánh dấu khóa idempotency xong; phát <code>done</code>.</li>
+      </ol>
+      <p>Lỗi ở bước 1–2 xảy ra trước khi stream bắt đầu, nên controller trả bằng status code. Lỗi ở bước 3–5 được phát thành sự kiện <code>error</code>, và bước 6 vẫn ghi trạng thái <code>failed</code>.</p>
+      <p><b>4. Pool:</b> mỗi instance 10, worker 5: 2 × 10 + 5 = 25, dự phòng thoải mái dưới 100 cho quản trị, migration và instance thứ ba. Vì không còn giữ kết nối qua LLM, mỗi lần mượn chỉ vài mili giây, nên 10 là dư cho tải hiện tại.</p>
+      <p><code>connectionTimeoutMillis: 3000</code>: thất bại nhanh với lỗi 503 rõ ràng thay vì treo. Theo dõi <code>waitingCount</code>.</p>
+      <p><b>5. Log:</b></p>
+      <pre><code>{"level":"info","requestId":"req_9a2","tenantId":"t_7","userId":"u_31","conversationId":"c_8f2a",
+ "messageId":"m_7c1","outcome":"complete","inputTokens":2140,"outputTokens":388,"llmMs":6120,
+ "firstTokenMs":740,"status":200,"durationMs":6315,"msg":"chat answered"}</code></pre>
+      <p>Không log: API key, cookie, nội dung câu hỏi, nội dung tài liệu, prompt, câu trả lời. Khi cần gỡ lỗi chất lượng câu trả lời, dùng một kênh riêng có kiểm soát truy cập và thời hạn lưu (Chương 8.21).</p>
+      <p>Việc đầu tiên phải làm, trước cả tái cấu trúc: thu hồi và thay <code>LLM_API_KEY</code>, vì nó đã nằm trong log của staging.</p>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li>Một request đi qua listener, middleware chung, routing, xác thực, kiểm tra dữ liệu, phân quyền, nghiệp vụ, truy cập dữ liệu, tuần tự hóa và xử lý lỗi. <b>Thứ tự là thiết kế</b>: kiểm tra rẻ và chung trước, mặc định là đóng, mọi lỗi về một chỗ.</li>
+      <li><b>Controller</b> chuyển đổi HTTP, <b>service</b> chứa use case và ranh giới transaction, <b>repository</b> là nơi duy nhất chạm database và luôn lọc tenant. Phân lớp có giá trị khi mỗi lớp che giấu một loại quyết định, không phải khi có đủ bộ file.</li>
+      <li><b>Phân tích ở ranh giới</b> bằng schema; kiểu TypeScript không kiểm tra gì lúc chạy. DTO đầu vào chống mass assignment, DTO đầu ra chống lộ dữ liệu.</li>
+      <li><b>Connection pool</b> dùng lại kết nối và giới hạn số kết nối. Tổng pool của mọi process phải nằm dưới <code>max_connections</code>. Đặt thời gian chờ mượn hữu hạn. Không bao giờ giữ kết nối hay transaction qua lời gọi chậm. Truy vấn luôn tham số hóa.</li>
+      <li><b>Đăng nhập bằng session:</b> hàm băm mật khẩu chuyên dụng, thông báo và thời gian không lộ người dùng, đổi session ID, hủy session ở server, giới hạn tần suất. Không tự chế mật mã.</li>
+      <li><b>Lỗi</b> được ném lên và chuyển thành Problem Details ở một middleware, không bao giờ bị nuốt. <b>Log</b> có cấu trúc, có requestId và tenant, không chứa secret hay nội dung nhạy cảm.</li>
+    </ul>
+    <p><b>Chương tiếp theo:</b> <a href="c09.html">1.9 Operating System và Process</a>. Server mà chương này xây dựng, trong mắt hệ điều hành, là một process với bộ nhớ, thread, file descriptor và tín hiệu. Chương 1.9 dùng góc nhìn đó để giải thích vì sao process Node.js của EAP bị hệ điều hành “giết” khi nhiều người cùng tải file lớn, và cách tắt server mà không cắt ngang request đang chạy.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>Express — “Using middleware”, “Writing middleware”, “Error handling”, “Migrating to Express 5”. <a href="https://expressjs.com/">expressjs.com</a></li>
+      <li>node-postgres — “Pooling”, “Transactions”, “Queries” (parameterized query). <a href="https://node-postgres.com/">node-postgres.com</a></li>
+      <li>PostgreSQL Documentation — “Connections and Authentication” (<code>max_connections</code>), “The Path of a Query”. <a href="https://www.postgresql.org/docs/current/">postgresql.org/docs</a></li>
+      <li>OWASP Cheat Sheet Series — “Password Storage”, “Authentication”, “Session Management”, “Logging”, “SQL Injection Prevention”, “Mass Assignment”. <a href="https://cheatsheetseries.owasp.org/">cheatsheetseries.owasp.org</a></li>
+      <li>express-session — README (<code>regenerate</code>, <code>destroy</code>, cảnh báo MemoryStore). <a href="https://github.com/expressjs/session">github.com/expressjs/session</a></li>
+      <li>multer — README (DiskStorage, MemoryStorage, limits). <a href="https://github.com/expressjs/multer">github.com/expressjs/multer</a></li>
+      <li>zod — Documentation. <a href="https://zod.dev/">zod.dev</a></li>
+      <li>Alexis King — “Parse, don't validate”, 2019. <a href="https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/">lexi-lambda.github.io</a></li>
+      <li>Node.js Documentation — “Process: Event 'uncaughtException'” (cảnh báo về việc tiếp tục chạy sau lỗi). <a href="https://nodejs.org/api/process.html">nodejs.org/api/process.html</a></li>
+      <li>Joyent — “Error Handling in Node.js” (lỗi vận hành và lỗi lập trình).</li>
+      <li>Martin Fowler — <i>Patterns of Enterprise Application Architecture</i>, Addison-Wesley, 2002: Service Layer, Repository, Data Transfer Object.</li>
+      <li>The Twelve-Factor App — III. Config, XI. Logs. <a href="https://12factor.net/">12factor.net</a></li>
+      <li>OWASP Top 10 (2021) — A03 Injection, A07 Identification and Authentication Failures. <a href="https://owasp.org/www-project-top-ten/">owasp.org</a></li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

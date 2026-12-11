@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương X.Y · Tiêu đề — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<!--
+  TEMPLATE CHƯƠNG — sao chép file này thành chapters/pN/cNN.html (cùng độ sâu thư mục nên đường dẫn ../../ giữ nguyên).
+  1. Đặt data-id = mã chương trong curriculum.js (ví dụ "2.9").
+  2. Giữ nguyên 12 id section bắt buộc bên dưới — tools/check.mjs kiểm tra chúng.
+  3. Mọi khối hướng dẫn (class="tpl-guide") phải được XÓA khi viết chương thật.
+  4. Sau khi viết: đổi s:"planned" → s:"written" trong curriculum.js, chạy
+     node tools/build-search-index.mjs && node tools/check.mjs
+  Quy ước chi tiết: docs/STYLE-GUIDE.md
+-->
+<body data-page="chapter" data-root="../../" data-id="">
+<article id="content" class="doc">
+
+  <h1>Chương X.Y · Tiêu đề chương</h1>
+  <p class="doc-meta">Phần N · Tên phần · Thời lượng ước tính: 3–5 giờ · Tiên quyết: <a href="#">A.B</a>, <a href="#">C.D</a></p>
+
+  <aside class="callout tpl-guide" data-kind="note"><p>Template minh họa đủ mọi thành phần giao diện. Khi viết chương thật, xóa mọi khối có class <code>tpl-guide</code>.</p></aside>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Giải thích được … <span class="level-tag">L1</span></li>
+      <li>Phân tích được … <span class="level-tag">L2</span></li>
+      <li>Thiết kế được … <span class="level-tag">L3</span></li>
+      <li>Đánh giá được … <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Mở đầu bằng một vấn đề cụ thể (Why), không mở đầu bằng định nghĩa.</p>
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>…</p>
+    <h3>Vấn đề mà chủ đề này giải quyết</h3>
+    <p>…</p>
+    <h3>Liên hệ với các chương đã học</h3>
+    <p>…</p>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <div class="concept">
+      <h3>3.1 Tên khái niệm</h3>
+      <aside class="callout" data-kind="term" data-term="Scalability" data-vi="Khả năng mở rộng quy mô">
+        <p><strong>Khả năng mở rộng quy mô (Scalability)</strong> — định nghĩa chính xác, một đến hai câu. Khối này được trích tự động vào Bảng thuật ngữ.</p>
+      </aside>
+      <p>Giải thích bản chất bằng tiếng Việt dễ hiểu…</p>
+      <dl class="concept-grid">
+        <dt>Cách hoạt động</dt><dd>…</dd>
+        <dt>Vai trò trong hệ thống</dt><dd>…</dd>
+        <dt>Thành phần liên quan</dt><dd>…</dd>
+        <dt>Ví dụ thực tế</dt><dd>…</dd>
+      </dl>
+      <aside class="callout" data-kind="foundation"><p>Sự thật kỹ thuật / định nghĩa được đặc tả.</p></aside>
+      <aside class="callout" data-kind="principle"><p>Nguyên lý + lý do tồn tại + ngoại lệ.</p></aside>
+      <aside class="callout" data-kind="practice"><p>Best practice + nguồn.</p></aside>
+      <aside class="callout" data-kind="opinion"><p>Kinh nghiệm / quan điểm của người biên soạn.</p></aside>
+      <aside class="callout" data-kind="context"><p>Điều kiện bối cảnh quyết định kết luận.</p></aside>
+      <aside class="callout" data-kind="misconception"><p><b>Hiểu nhầm:</b> … <b>Thực tế:</b> … <b>Hệ quả nếu hiểu sai:</b> …</p></aside>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  autonumber
+  participant B as Browser
+  participant API as API Server
+  participant DB as PostgreSQL
+  B->>API: POST /documents
+  API->>DB: INSERT … (transaction)
+  DB-->>API: OK
+  API-->>B: 201 Created
+      </pre>
+      <figcaption>Mỗi sơ đồ phải có phần giải thích bên dưới: từng thành phần là gì, từng bước diễn ra thế nào, điều gì xảy ra khi một bước thất bại.</figcaption>
+    </figure>
+    <p>Giải thích chi tiết sơ đồ…</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+    <h3>Ví dụ 1 — Enterprise AI Platform</h3>
+    <aside class="callout" data-kind="case"><p>Bối cảnh → Vấn đề → Giải pháp → Lý do lựa chọn → Điều đã đánh đổi.</p></aside>
+    <h3>Ví dụ 2 — Hệ thống khác (E-commerce / SaaS / Floor Map…)</h3>
+    <p>…</p>
+    <div class="code-sample">
+<pre><code>// Code minh họa phải ngắn, chạy được về mặt ý tưởng, có chú thích tiếng Việt
+async function example(): Promise&lt;void&gt; {
+  // …
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <div class="pros-cons">
+      <div><h4>Ưu điểm</h4><ul><li>…</li></ul></div>
+      <div><h4>Nhược điểm</h4><ul><li>…</li></ul></div>
+    </div>
+    <table>
+      <thead><tr><th>Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>…</td></tr>
+        <tr><td>Chi phí triển khai</td><td>…</td></tr>
+        <tr><td>Độ phức tạp</td><td>…</td></tr>
+        <tr><td>Khả năng mở rộng</td><td>…</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>…</td></tr>
+        <tr><td>Không nên dùng khi</td><td>…</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+    <p>So sánh các phương án theo tiêu chí. Không kết luận một phương án luôn tốt hơn; nêu rõ điều kiện chọn từng phương án.</p>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Phương án A</th><th>Phương án B</th></tr></thead>
+      <tbody><tr><td>…</td><td>…</td><td>…</td></tr></tbody>
+    </table>
+    <aside class="callout" data-kind="context"><p>Chọn A khi … · Chọn B khi …</p></aside>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+    <h3>Sai lầm 1: …</h3>
+    <p><b>Biểu hiện:</b> … <b>Vì sao sai:</b> … <b>Hậu quả:</b> … <b>Cách tránh:</b> …</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Câu hỏi …</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Câu hỏi …</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Câu hỏi …</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Câu hỏi …</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Câu hỏi …</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div><p>Đáp án + giải thích vì sao + vì sao các cách hiểu khác sai.</p></div></details>
+      <details class="answer"><summary>Câu 2</summary><div><p>…</p></div></details>
+      <details class="answer"><summary>Câu 3</summary><div><p>…</p></div></details>
+      <details class="answer"><summary>Câu 4</summary><div><p>…</p></div></details>
+      <details class="answer"><summary>Câu 5</summary><div><p>…</p></div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4><p>…</p>
+      <h4>Yêu cầu</h4><ul><li>…</li></ul>
+      <h4>Ràng buộc</h4><ul><li>…</li></ul>
+      <h4>Nhiệm vụ</h4><ol><li>…</li></ol>
+      <h4>Tiêu chí đánh giá</h4><ul><li>…</li></ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div><p>…</p></div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div><p>…</p></div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul><li>…</li></ul>
+    <p><b>Chương tiếp theo:</b> … — liên hệ với chương này ở chỗ …</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul><li>Tác giả — <i>Tên sách / bài viết</i>, chương hoặc mục cụ thể.</li></ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chương 1.4 · Client-Server Architecture — System Architecture</title>
+  <script src="../../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../../assets/css/main.css">
+</head>
+<body data-page="chapter" data-root="../../" data-id="1.4">
+<article id="content" class="doc">
+
+  <h1>Chương 1.4 · Client-Server Architecture</h1>
+  <p class="doc-meta">Phần I · Software Engineering Foundation · Thời lượng ước tính: 3–4 giờ · Tiên quyết: <a href="c03.html">1.3 Cấu trúc và thành phần của một ứng dụng phần mềm</a></p>
+
+  <!-- 1 ─────────────────────────────────────────────────────────────── -->
+  <section id="objectives">
+    <h2>1. Learning Objectives</h2>
+    <p>Sau chương này, bạn sẽ:</p>
+    <ol class="objectives">
+      <li>Định nghĩa được vai trò client và server theo việc ai chủ động khởi tạo giao tiếp, và nhận ra rằng một thành phần có thể vừa là client vừa là server. <span class="level-tag">L1</span></li>
+      <li>Giải thích được vì sao ứng dụng tách client và server, và liệt kê được cái giá của việc tách đó, đặc biệt là các ngộ nhận về mạng. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>So sánh thin client và thick client, MPA, SPA và SSR theo nơi diễn ra tính toán, trải nghiệm tải trang, yêu cầu đối với server và rủi ro lệch phiên bản. <span class="level-tag">L2</span></li>
+      <li>Xác định được ranh giới tin cậy của một hệ thống, và liệt kê những kiểm tra bắt buộc với dữ liệu vượt qua ranh giới đó. <span class="level-tag">L2</span> <span class="level-tag">L3</span></li>
+      <li>Phân biệt two-tier, three-tier và N-tier, và giải thích vì sao three-tier trở thành mặc định cho ứng dụng nghiệp vụ. <span class="level-tag">L1</span> <span class="level-tag">L2</span></li>
+      <li>Chọn được cơ chế để server thông báo cho client (polling, long polling, push) cho một tình huống cụ thể, kèm lý do. <span class="level-tag">L3</span></li>
+      <li>Thiết kế được cấu trúc client-server cho một hệ thống có nhiều loại client, và đánh giá các lựa chọn render và ranh giới tin cậy. <span class="level-tag">L3</span> <span class="level-tag">L4</span></li>
+    </ol>
+  </section>
+
+  <!-- 2 ─────────────────────────────────────────────────────────────── -->
+  <section id="overview">
+    <h2>2. Overview</h2>
+    <p class="lead">Tách client và server cho phép mọi người dùng chung một nguồn dữ liệu được kiểm soát. Cái giá là mỗi lần hai bên nói chuyện, lời nói đó đi qua một môi trường chậm, có thể hỏng và không đáng tin.</p>
+
+    <h3>Một lỗ hổng chỉ cần sửa một tham số</h3>
+    <p>Trong tuần thử nghiệm nội bộ của EAP, một tester mở công cụ developer của trình duyệt và nhìn vào request mà trang “Tài liệu” gửi đi: <code>GET /api/documents?tenantId=12</code>. Tester đổi <code>12</code> thành <code>13</code> và gửi lại. Server trả về danh sách tài liệu của một doanh nghiệp khác.</p>
+    <p>Code phía server không sai theo nghĩa thông thường. Nó làm đúng điều nó được viết: lấy <code>tenantId</code> từ request và truy vấn tài liệu của tenant đó. Giao diện Vue cũng không sai: nó luôn gửi đúng <code>tenantId</code> của người đang đăng nhập.
+      Lỗi nằm ở một giả định ngầm: <b>server đã tin rằng request chỉ đến từ giao diện của chính mình</b>, và giao diện đó luôn trung thực. Nhưng server không bao giờ biết request đến từ đâu. Nó chỉ nhận được các byte, và người dùng có toàn quyền quyết định các byte đó.</p>
+    <p>Đây là bài học trung tâm của kiến trúc client-server. Tách client và server không chỉ là chia code ra hai nơi. Đó là vẽ một <b>ranh giới tin cậy</b>: bên này do bạn kiểm soát, bên kia thì không.</p>
+
+    <h3>Vị trí trong bức tranh tổng thể</h3>
+    <p>Chương 1.3 phân biệt layer (phân chia logic trong code) với tier (phân chia vật lý khi triển khai), và nêu rằng EAP v0.1 có ba tier. Chương này phân tích ranh giới quan trọng nhất trong số đó: ranh giới giữa client và server.
+      Chương 1.5 và 1.6 sẽ đi xuống bên dưới ranh giới này để xem dữ liệu thực sự đi qua mạng thế nào. Chương 1.7 và 1.8 sẽ đi lên phía trên để thiết kế API và xây backend. Phần IV và V sẽ nhân ranh giới này lên thành hàng chục thành phần giao tiếp qua mạng.</p>
+
+    <h3>Liên hệ với kinh nghiệm của bạn</h3>
+    <p>Nếu bạn đã viết một ứng dụng Vue gọi API bằng <code>fetch</code> hoặc axios, bạn đã làm việc ở phía client của ranh giới này. Chương này giúp bạn nhìn từ phía server: request của Vue chỉ là một trong vô số request có thể đến, và server phải đúng với <em>mọi</em> request, không chỉ với những request mà giao diện của bạn gửi.</p>
+  </section>
+
+  <!-- 3 ─────────────────────────────────────────────────────────────── -->
+  <section id="concepts">
+    <h2>3. Core Concepts</h2>
+
+    <!-- 3.1 -->
+    <div class="concept">
+      <h3>3.1 Mô hình client-server và request–response</h3>
+      <aside class="callout" data-kind="term" data-term="Client-Server Architecture" data-vi="Kiến trúc khách–chủ">
+        <p><strong>Kiến trúc client-server (Client-Server Architecture)</strong> — cách tổ chức trong đó một số thành phần (server) cung cấp dịch vụ hoặc tài nguyên, và các thành phần khác (client) <em>chủ động</em> gửi yêu cầu để sử dụng dịch vụ đó. Server chờ yêu cầu và phản hồi. Nó không chủ động liên lạc với client.</p>
+      </aside>
+      <aside class="callout" data-kind="term" data-term="Request–Response" data-vi="Yêu cầu–phản hồi">
+        <p><strong>Mô hình yêu cầu–phản hồi (Request–Response)</strong> — kiểu giao tiếp trong đó mỗi lượt bắt đầu bằng một yêu cầu từ client và kết thúc bằng một phản hồi từ server. Mọi lượt giao tiếp đều do client khởi tạo.</p>
+      </aside>
+      <p>Ba đặc điểm của mô hình này có hệ quả kiến trúc trực tiếp:</p>
+      <ul>
+        <li><b>Bất đối xứng về chủ động.</b> Client biết server ở đâu (địa chỉ, tên miền). Server không cần biết trước client nào sẽ tới. Nhờ vậy một server phục vụ được số lượng client không giới hạn trước. Nhưng cũng vì vậy, server không thể tự gửi thông tin cho client khi có điều gì thay đổi, trừ khi có cơ chế bổ sung (mục 3.6).</li>
+        <li><b>Một server, nhiều client.</b> Server là nơi tập trung: dữ liệu, quy tắc nghiệp vụ, tài nguyên đắt. Đây là ưu điểm (một nguồn sự thật) và đồng thời là rủi ro (điểm nghẽn và SPOF theo nghĩa của Chương 1.1).</li>
+        <li><b>Vai trò là tương đối.</b> “Client” và “server” là vai trò trong một lượt giao tiếp, không phải loại máy. Process API của EAP là server đối với Vue SPA, nhưng là client đối với PostgreSQL, nhà cung cấp LLM và dịch vụ email. Khi phân tích một sự cố, câu hỏi đúng là “trong lượt giao tiếp này, ai là client?”.</li>
+      </ul>
+
+      <h4>Vì sao tách client và server?</h4>
+      <table>
+        <thead><tr><th style="width:24%">Lý do</th><th>Giải thích</th><th style="width:30%">Trong EAP</th></tr></thead>
+        <tbody>
+          <tr><td>Dữ liệu dùng chung, một nguồn sự thật</td><td>Nhiều người cần thấy cùng một dữ liệu và thay đổi của người này phải hiện ra với người khác. Dữ liệu phải nằm ở một nơi chung.</td><td>Tài liệu do admin upload phải được mọi nhân viên của tenant hỏi đáp được</td></tr>
+          <tr><td>Kiểm soát và bảo mật</td><td>Code chạy trên máy người dùng nằm ngoài tầm kiểm soát. Quy tắc nghiệp vụ, phân quyền và secret phải nằm ở nơi bạn kiểm soát.</td><td>API key của LLM, quy tắc cách ly tenant</td></tr>
+          <tr><td>Tài nguyên bất đối xứng</td><td>Một số việc cần tài nguyên mà client không có hoặc không nên có: database lớn, GPU, kết nối tới dịch vụ trả phí.</td><td>Gọi LLM, tìm kiếm trong hàng triệu đoạn tài liệu</td></tr>
+          <tr><td>Triển khai và tiến hóa độc lập</td><td>Thay đổi ở server có hiệu lực với mọi người dùng ngay sau khi deploy, không cần người dùng cài đặt lại.</td><td>Sửa lỗi trong logic trả lời mà không cần nhân viên làm gì</td></tr>
+          <tr><td>Nhiều loại client</td><td>Cùng một server phục vụ web, di động, kiosk, hệ thống khác.</td><td>Sau này có ứng dụng di động và tích hợp với công cụ chat của doanh nghiệp</td></tr>
+        </tbody>
+      </table>
+
+      <h4>Cái giá của việc tách</h4>
+      <p>Khi client và server nằm ở hai nơi, mọi tương tác giữa chúng trở thành giao tiếp qua mạng. Vào thập niên 1990, L. Peter Deutsch và các đồng nghiệp ở Sun Microsystems tổng kết những giả định sai mà lập trình viên thường mắc khi làm việc với hệ thống qua mạng. Danh sách này, sau đó được James Gosling bổ sung, thường được gọi là <b>tám ngộ nhận về điện toán phân tán</b>:</p>
+      <ol>
+        <li>Mạng luôn tin cậy.</li>
+        <li>Độ trễ bằng không.</li>
+        <li>Băng thông là vô hạn.</li>
+        <li>Mạng là an toàn.</li>
+        <li>Cấu trúc mạng không thay đổi.</li>
+        <li>Chỉ có một người quản trị.</li>
+        <li>Chi phí truyền tải bằng không.</li>
+        <li>Mạng là đồng nhất.</li>
+      </ol>
+      <aside class="callout" data-kind="foundation">
+        <p>Một lời gọi hàm trong cùng process luôn đến nơi, trong khoảng nano giây, và kết thúc theo một trong hai cách: trả về hoặc ném lỗi. Một lời gọi qua mạng có thể kết thúc theo <b>cách thứ ba</b>: không có phản hồi. Khi không có phản hồi, client không biết request đã tới server chưa, server đã xử lý chưa, hay chỉ phản hồi bị mất.
+          Sự mơ hồ này là gốc rễ của rất nhiều vấn đề trong các phần sau: retry, timeout, idempotency (Chương 5.14, 5.15). Ở mức client-server đơn giản, bạn đã gặp nó: người dùng bấm “Gửi câu hỏi”, mạng chập chờn, họ bấm lại. Server có nhận hai câu hỏi không?</p>
+      </aside>
+      <p>Ngoài chi phí mạng, việc tách còn có ba cái giá khác:</p>
+      <ul>
+        <li><b>Server là điểm tập trung.</b> Khi server chậm hoặc ngừng, mọi client bị ảnh hưởng cùng lúc.</li>
+        <li><b>Hợp đồng giữa hai bên.</b> Client và server phải thống nhất định dạng dữ liệu. Thay đổi một bên mà không tương thích sẽ làm hỏng bên kia. Chương 1.7 bàn về thiết kế và tiến hóa hợp đồng API.</li>
+        <li><b>Lệch phiên bản (version skew).</b> Server có thể được deploy trong vài phút, nhưng client cũ vẫn tồn tại: một tab trình duyệt mở từ hôm qua, một ứng dụng di động chưa cập nhật. Tại một thời điểm luôn có nhiều phiên bản client cùng nói chuyện với một phiên bản server.</li>
+      </ul>
+    </div>
+
+    <!-- 3.2 -->
+    <div class="concept">
+      <h3>3.2 Thin client, thick client, và nơi diễn ra việc render</h3>
+      <aside class="callout" data-kind="term" data-term="Thin Client vs Thick Client" data-vi="Client mỏng và client dày">
+        <p><strong>Client mỏng (Thin Client)</strong> — client chủ yếu hiển thị và chuyển thao tác của người dùng tới server. Hầu hết logic và dữ liệu nằm ở server. <strong>Client dày (Thick Client, còn gọi là Fat/Rich Client)</strong> — client chứa phần đáng kể logic, state và có thể cả dữ liệu cục bộ, chỉ dùng server cho những việc cần chia sẻ hoặc kiểm soát.</p>
+      </aside>
+      <p>Đây là một phổ, không phải hai lựa chọn rời rạc. Câu hỏi thực tế là: <b>mỗi phần việc nên đặt ở bên nào?</b> Với ứng dụng web, câu hỏi này cụ thể hóa thành ba mô hình render phổ biến:</p>
+
+      <h4>MPA, SPA và SSR</h4>
+      <dl class="concept-grid">
+        <dt>Multi-Page Application (MPA)</dt>
+        <dd>Server tạo HTML hoàn chỉnh cho mỗi trang. Mỗi lần điều hướng, trình duyệt tải một trang mới. Đây là mô hình truyền thống của PHP, Rails, Django. Client rất mỏng. Server phải chạy code render cho mọi request.</dd>
+        <dt>Single-Page Application (SPA)</dt>
+        <dd>Server trả về một trang HTML gần như trống cùng bundle JavaScript. Từ đó, JavaScript trong trình duyệt render giao diện, xử lý điều hướng và gọi API lấy dữ liệu dạng JSON. Client dày hơn. Server chia làm hai phần đơn giản: phục vụ file tĩnh và cung cấp API.</dd>
+        <dt>Server-Side Rendering (SSR)</dt>
+        <dd>Server chạy cùng code giao diện (ví dụ Vue, qua framework như Nuxt) để tạo HTML cho lần tải đầu. Sau đó trình duyệt “hydrate”, tức gắn JavaScript vào HTML có sẵn, và từ đó chạy như một SPA. Trang hiện nội dung sớm hơn và dễ được công cụ tìm kiếm đọc. Đổi lại, cần một server Node.js chạy code render.</dd>
+      </dl>
+      <p>Có thêm một biến thể: <b>Static Site Generation (SSG)</b>, render HTML sẵn một lần lúc build cho những trang không đổi theo người dùng (trang giới thiệu, tài liệu). Nó cho tốc độ của file tĩnh và được tìm kiếm tốt, nhưng chỉ phù hợp với nội dung không phụ thuộc người đang xem.</p>
+      <table>
+        <thead><tr><th>Tiêu chí</th><th>MPA</th><th>SPA</th><th>SSR</th></tr></thead>
+        <tbody>
+          <tr><td>Render ở đâu</td><td>Server, mọi trang</td><td>Trình duyệt</td><td>Server lần đầu, trình duyệt sau đó</td></tr>
+          <tr><td>Thứ server cần chạy</td><td>Ứng dụng render HTML + database</td><td>Hosting file tĩnh + API</td><td>Render server Node.js + API</td></tr>
+          <tr><td>Tải trang đầu</td><td>Nhanh, có nội dung ngay</td><td>Chậm hơn: tải bundle rồi mới gọi API</td><td>Nhanh, có nội dung ngay</td></tr>
+          <tr><td>Điều hướng sau đó</td><td>Tải lại cả trang</td><td>Rất nhanh, chỉ tải dữ liệu</td><td>Rất nhanh</td></tr>
+          <tr><td>Công cụ tìm kiếm (SEO)</td><td>Tốt</td><td>Kém hơn, phụ thuộc khả năng chạy JavaScript của bot</td><td>Tốt</td></tr>
+          <tr><td>Độ phức tạp</td><td>Thấp</td><td>Trung bình</td><td>Cao nhất: code chạy ở hai môi trường, lỗi hydration</td></tr>
+          <tr><td>Rủi ro lệch phiên bản</td><td>Thấp</td><td>Cao: tab cũ chạy bundle cũ nhiều ngày</td><td>Trung bình</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “SPA thì không cần server, chỉ cần frontend.” <b>Thực tế:</b> SPA vẫn cần server cho mọi thứ cần chia sẻ, kiểm soát hoặc bảo mật: dữ liệu, xác thực, phân quyền, gọi dịch vụ cần secret. SPA chỉ chuyển phần <em>render giao diện</em> sang trình duyệt.
+          <b>Hệ quả nếu hiểu sai:</b> logic nghiệp vụ và secret bị đặt vào bundle, lặp lại sai lầm ở mục 3.4 của <a href="c03.html">Chương 1.3</a>.</p>
+      </aside>
+
+      <h4>Lệch phiên bản trong SPA: một vấn đề vận hành thật</h4>
+      <p>Người dùng EAP thường mở tab chatbot cả ngày. Khi đội deploy phiên bản mới, tab đó vẫn chạy bundle cũ. Hai loại lỗi có thể xảy ra:</p>
+      <ul>
+        <li><b>API thay đổi không tương thích.</b> Bundle cũ gọi một trường đã bị đổi tên và nhận lỗi. Cách phòng: API phải tương thích ngược ít nhất trong khoảng thời gian một tab có thể còn mở. Chương 1.7 sẽ bàn cách tiến hóa API.</li>
+        <li><b>File code bị xóa.</b> Vite chia bundle thành nhiều file có tên chứa mã băm nội dung, và tải một số file theo nhu cầu (lazy loading). Nếu deploy mới xóa các file cũ, tab cũ chuyển sang một trang chưa tải sẽ không tìm thấy file của nó. Vite cung cấp sự kiện <code>vite:preloadError</code> để ứng dụng bắt lỗi này và tải lại trang.
+          Một cách phòng khác là giữ file của vài phiên bản trước trên hosting.</li>
+      </ul>
+    </div>
+
+    <!-- 3.3 -->
+    <div class="concept">
+      <h3>3.3 Peer-to-peer để đối chiếu</h3>
+      <aside class="callout" data-kind="term" data-term="Peer-to-Peer" data-vi="Ngang hàng">
+        <p><strong>Mô hình ngang hàng (Peer-to-Peer, P2P)</strong> — các thành phần (peer) có vai trò ngang nhau. Mỗi peer vừa gửi yêu cầu vừa phục vụ yêu cầu của peer khác, không cần một server trung tâm cho chức năng chính.</p>
+      </aside>
+      <p>Ví dụ quen thuộc: chia sẻ file BitTorrent, nơi mỗi máy tải các phần file từ những máy khác và đồng thời chia sẻ phần mình có; cuộc gọi video WebRTC, nơi luồng âm thanh và hình ảnh có thể đi thẳng giữa hai trình duyệt.</p>
+      <p>So sánh với client-server làm rõ những gì server trung tâm mang lại:</p>
+      <table>
+        <thead><tr><th style="width:26%">Khía cạnh</th><th>Client-server</th><th>Peer-to-peer</th></tr></thead>
+        <tbody>
+          <tr><td>Nguồn sự thật</td><td>Server</td><td>Không có sẵn; phải đạt đồng thuận giữa các peer</td></tr>
+          <tr><td>Kiểm soát truy cập</td><td>Tập trung tại server</td><td>Phân tán, khó thực thi</td></tr>
+          <tr><td>Mở rộng quy mô</td><td>Server phải lớn lên theo số client</td><td>Mỗi peer mới đóng góp thêm tài nguyên</td></tr>
+          <tr><td>Chi phí hạ tầng của nhà cung cấp</td><td>Cao</td><td>Thấp</td></tr>
+          <tr><td>Kết nối</td><td>Client chủ động kết nối tới địa chỉ công khai của server</td><td>Peer phải kết nối được với nhau, kể cả khi nằm sau NAT (Chương 1.5)</td></tr>
+        </tbody>
+      </table>
+      <aside class="callout" data-kind="context">
+        <p>Trong thực tế, hệ P2P thuần rất hiếm. Phần lớn là lai: WebRTC cần một server để hai trình duyệt tìm thấy nhau và trao đổi thông tin kết nối (signaling), và cần server chuyển tiếp (TURN) khi không thể kết nối trực tiếp qua NAT. BitTorrent thường dùng tracker để tìm peer.
+          Ứng dụng nghiệp vụ như EAP gần như luôn dùng client-server, vì yêu cầu cốt lõi của chúng là một nguồn sự thật có kiểm soát truy cập, đúng điều mà P2P khó cung cấp.</p>
+      </aside>
+    </div>
+
+    <!-- 3.4 -->
+    <div class="concept">
+      <h3>3.4 Ranh giới tin cậy</h3>
+      <aside class="callout" data-kind="term" data-term="Trust Boundary" data-vi="Ranh giới tin cậy">
+        <p><strong>Ranh giới tin cậy (Trust Boundary)</strong> — đường ranh giữa hai vùng có mức tin cậy khác nhau. Dữ liệu và lời gọi đi từ vùng ít tin cậy sang vùng tin cậy hơn phải được kiểm tra tại ranh giới, vì vùng tin cậy hơn không kiểm soát được những gì xảy ra ở phía bên kia.</p>
+      </aside>
+      <p>Với ứng dụng web, ranh giới tin cậy quan trọng nhất nằm giữa trình duyệt và server. Mọi thứ ở phía trình duyệt đều do người dùng kiểm soát hoàn toàn: họ đọc được toàn bộ code JavaScript, sửa được state trong bộ nhớ, sửa được localStorage và cookie không có cờ <code>HttpOnly</code>, và gửi được request tùy ý bằng curl mà không cần mở giao diện.</p>
+      <aside class="callout" data-kind="principle">
+        <p><b>Không bao giờ tin dữ liệu từ client.</b> Mọi request vượt ranh giới phải được kiểm tra như thể nó do một người có ý đồ xấu tự tay viết ra, vì điều đó luôn có thể xảy ra. Cụ thể, server phải:</p>
+        <ol>
+          <li><b>Xác thực:</b> request này của ai? Danh tính lấy từ thứ server có thể kiểm chứng (session do server quản lý, token có chữ ký), không lấy từ một trường do client tự khai.</li>
+          <li><b>Phân quyền theo từng đối tượng:</b> người này có được làm hành động này <em>trên đối tượng cụ thể này</em> không? Có quyền đọc tài liệu chưa đủ. Phải kiểm tra tài liệu số 123 thuộc tenant và phòng ban của họ.</li>
+          <li><b>Kiểm tra dữ liệu vào:</b> kiểu, phạm vi, kích thước, định dạng. Chỉ nhận những trường được phép thay đổi.</li>
+          <li><b>Tính lại những gì quan trọng:</b> giá, tổng tiền, quota, quyền không bao giờ lấy từ client mà tính ở server từ dữ liệu của server.</li>
+        </ol>
+        <p><b>Ngoại lệ:</b> không có ngoại lệ ở server. Phía client vẫn nên kiểm tra để có trải nghiệm tốt, nhưng đó chỉ là bản sao để tiện cho người dùng, không phải hàng rào bảo vệ.</p>
+      </aside>
+      <p>Áp dụng vào lỗ hổng ở phần mở đầu:</p>
+      <pre><code>// SAI: tin tenantId do client gửi
+app.get("/api/documents", async (req, res) =&gt; {
+  const result = await db.query(
+    "SELECT * FROM documents WHERE tenant_id = $1",
+    [req.query.tenantId] // đổi tham số này là đọc được tenant khác
+  );
+  res.json(result.rows);
+});
+
+// ĐÚNG: danh tính và tenant lấy từ session do server quản lý
+app.get("/api/documents", requireAuth, async (req, res) =&gt; {
+  const { tenantId, userId } = req.session.user; // server ghi lúc đăng nhập
+  res.json(await documentService.listVisible({ tenantId, userId }));
+});
+
+app.get("/api/documents/:id", requireAuth, async (req, res) =&gt; {
+  // kiểm tra quyền trên đúng tài liệu này, không chỉ "đã đăng nhập"
+  const doc = await documentService.getVisible(req.session.user, req.params.id);
+  if (!doc) return res.status(404).end(); // không tiết lộ tài liệu có tồn tại hay không
+  res.json(doc);
+});</code></pre>
+      <p>Lỗi trong ví dụ đầu thuộc nhóm <b>Broken Access Control</b>, nhóm đứng đầu danh sách OWASP Top 10 bản 2021. Trong OWASP API Security Top 10 bản 2023, dạng cụ thể của nó, “truy cập đối tượng của người khác bằng cách đổi ID”, cũng đứng đầu với tên Broken Object Level Authorization (BOLA). Dạng lỗi này phổ biến vì nó vô hình khi chỉ kiểm thử qua giao diện: giao diện không bao giờ gửi ID sai.</p>
+      <aside class="callout" data-kind="foundation">
+        <p><b>Ranh giới tin cậy không chỉ nằm giữa trình duyệt và server.</b> Ở đâu dữ liệu đến từ nơi bạn không kiểm soát, ở đó có ranh giới:</p>
+        <ul>
+          <li>Dữ liệu từ <b>dịch vụ bên ngoài</b> (webhook của đối tác, phản hồi từ API ngoài) cần được kiểm tra định dạng và, khi có thể, kiểm chứng nguồn gửi.</li>
+          <li><b>Output của LLM</b> là dữ liệu chưa kiểm chứng. Nó có thể chứa nội dung bị điều khiển bởi văn bản trong tài liệu mà người khác upload (prompt injection). Không đưa output của LLM thẳng vào câu SQL, vào HTML không qua escape, hay dùng nó để quyết định quyền. Chương 8.19 sẽ phân tích chủ đề này.</li>
+          <li><b>Thiết bị đặt ở nơi công cộng</b>, như kiosk, là client mà người lạ có thể tiếp cận vật lý (Ví dụ 4).</li>
+        </ul>
+      </aside>
+    </div>
+
+    <!-- 3.5 -->
+    <div class="concept">
+      <h3>3.5 Two-tier, three-tier, N-tier</h3>
+      <p>Nhắc lại từ Chương 1.3: tier là phân chia vật lý, mỗi tier chạy ở process hoặc máy riêng và giao tiếp qua mạng.</p>
+      <dl class="concept-grid">
+        <dt>Two-tier</dt>
+        <dd>Client nói chuyện thẳng với database. Đây là mô hình phổ biến của ứng dụng desktop nghiệp vụ những năm 1990: mỗi máy chạy một chương trình kết nối trực tiếp tới database chung. Logic nghiệp vụ nằm trong client, hoặc trong stored procedure của database.</dd>
+        <dt>Three-tier</dt>
+        <dd>Có thêm một tier ứng dụng ở giữa: client → application server → database. Client không bao giờ chạm vào database. Đây là mô hình của EAP v0.1 và của phần lớn ứng dụng web.</dd>
+        <dt>N-tier</dt>
+        <dd>Tier ứng dụng được tách tiếp hoặc được bổ sung thêm: reverse proxy, cache, công cụ tìm kiếm, hàng đợi và worker, dịch vụ bên ngoài. EAP sẽ dần trở thành N-tier qua Phần II, IV và V.</dd>
+      </dl>
+      <p>Vì sao three-tier trở thành mặc định cho ứng dụng nghiệp vụ trên Internet?</p>
+      <ul>
+        <li><b>Thông tin truy cập database không nằm ở client.</b> Trong two-tier, mỗi client cần thông tin đăng nhập vào database, nghĩa là ai có client là có quyền truy vấn database.</li>
+        <li><b>Quy tắc nghiệp vụ được thực thi ở một nơi.</b> Trong two-tier, quy tắc nằm trong client, và client có thể bị sửa hoặc bỏ qua.</li>
+        <li><b>Database được bảo vệ khỏi số lượng kết nối lớn.</b> Mỗi kết nối PostgreSQL tốn tài nguyên đáng kể. Hàng nghìn client kết nối trực tiếp sẽ làm quá tải database. Tier ứng dụng dùng một connection pool nhỏ để phục vụ nhiều client (Chương 1.8).</li>
+        <li><b>Schema có thể thay đổi phía sau API.</b> Client phụ thuộc vào API, không phụ thuộc trực tiếp vào cấu trúc bảng.</li>
+      </ul>
+      <p>Cái giá của mỗi tier thêm vào: một chặng mạng (độ trễ), một điểm có thể hỏng, và một thành phần phải vận hành. Thêm tier chỉ đáng khi nó giải quyết một vấn đề cụ thể.</p>
+      <aside class="callout" data-kind="context">
+        <p><b>Two-tier đang quay lại theo một dạng mới.</b> Các nền tảng Backend-as-a-Service như Supabase hay Firebase cho phép client truy vấn dữ liệu trực tiếp. Chúng không bỏ ranh giới tin cậy mà dời nó vào database. Với Supabase, đó là Row Level Security của PostgreSQL: mỗi bảng có chính sách quy định người dùng nào được đọc, ghi hàng nào. Với Firebase, đó là Security Rules.
+          Cách này nhanh cho ứng dụng CRUD đơn giản. Nhưng khi quy tắc nghiệp vụ phức tạp (quota, quy trình nhiều bước, gọi LLM bằng secret), phần lớn đội vẫn cần thêm một tier ứng dụng. Và an toàn của toàn hệ thống phụ thuộc hoàn toàn vào việc các chính sách đó được viết đúng.</p>
+      </aside>
+    </div>
+
+    <!-- 3.6 -->
+    <div class="concept">
+      <h3>3.6 Khi server cần báo cho client: polling, long polling, push</h3>
+      <p>Trong mô hình request–response, server chỉ trả lời khi được hỏi. Nhưng nhiều tình huống cần server báo cho client: tài liệu đã xử lý xong, có tin nhắn mới, câu trả lời của chatbot đang được sinh ra từng phần. Có bốn cách chính:</p>
+      <dl class="concept-grid">
+        <dt>Short polling</dt>
+        <dd>Client hỏi định kỳ, ví dụ mỗi 5 giây: “có gì mới không?”. Đơn giản, dùng HTTP bình thường, dễ cache và dễ vận hành. Nhưng phần lớn request trả về “không có gì”, và thông tin mới đến trễ tối đa một chu kỳ.</dd>
+        <dt>Long polling</dt>
+        <dd>Client hỏi, server <em>giữ</em> request chưa trả lời cho tới khi có dữ liệu mới hoặc hết thời gian chờ (ví dụ 30 giây). Client nhận xong thì hỏi lại ngay. Độ trễ thấp hơn và ít request rỗng hơn, nhưng server phải giữ nhiều kết nối đang mở.</dd>
+        <dt>Push qua kết nối lâu dài</dt>
+        <dd>Client mở một kết nối và giữ nó, server gửi dữ liệu bất cứ khi nào có. Hai cơ chế phổ biến trên web: <b>Server-Sent Events (SSE)</b>, một chiều từ server tới client trên HTTP thông thường, được đặc tả trong HTML Living Standard; và <b>WebSocket</b>, hai chiều, giao thức riêng được nâng cấp từ HTTP (RFC 6455).</dd>
+        <dt>Webhook</dt>
+        <dd>Push giữa hai server: khi có sự kiện, server A gửi một request HTTP tới địa chỉ mà server B đã đăng ký trước. Không áp dụng cho trình duyệt, vì trình duyệt không nhận được kết nối đến.</dd>
+      </dl>
+      <aside class="callout" data-kind="misconception">
+        <p><b>Hiểu nhầm:</b> “WebSocket luôn tốt hơn polling vì realtime.” <b>Thực tế:</b> kết nối lâu dài có chi phí riêng. Server phải giữ hàng nghìn kết nối mở. Khi deploy, mọi kết nối bị ngắt và client phải kết nối lại. Load balancer và proxy phải được cấu hình cho kết nối dài. Và phải tự xử lý mất kết nối, gửi lại tin bị lỡ.
+          Nếu dữ liệu thay đổi vài phút một lần và chậm vài giây không sao, polling thường là lựa chọn đúng.</p>
+      </aside>
+      <p>Với EAP: câu trả lời của chatbot được sinh ra từng token trong nhiều giây. Hiển thị dần từng phần (streaming) cải thiện cảm nhận tốc độ rất rõ. Đó là một luồng một chiều từ server, nên SSE hoặc streaming response của HTTP là phù hợp. Chương 1.6 sẽ phân tích cơ chế này.
+        Khi luồng upload tài liệu chuyển sang xử lý bất đồng bộ (Chương 4.13, 4.14), trạng thái xử lý thay đổi vài lần trong vài phút. Short polling mỗi vài giây là đủ. Chương 4.14 sẽ so sánh các cơ chế này trong thiết kế đầy đủ.</p>
+    </div>
+  </section>
+
+  <!-- 4 ─────────────────────────────────────────────────────────────── -->
+  <section id="visualization">
+    <h2>4. Architecture Visualization</h2>
+
+    <h3>4.1 Vai trò client và server trong EAP v0.1</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart LR
+  B["Trình duyệt<br/>Vue SPA"] -- "request" --> API["Process API<br/>Node.js"]
+  M["Client khác trong tương lai<br/>ứng dụng di động · kiosk"] -. "request" .-> API
+  API -- "request<br/>(API là client)" --> DB[("PostgreSQL")]
+  API -- "request<br/>(API là client)" --> LLM["Nhà cung cấp LLM"]
+  API -- "request<br/>(API là client)" --> SMTP["Dịch vụ email"]
+  classDef dual fill:#fff3d6,stroke:#b25e09,color:#1d2026
+  class API dual
+      </pre>
+      <figcaption>Mũi tên đi từ bên chủ động tới bên bị động. Process API (màu vàng) là server với trình duyệt, đồng thời là client với ba thành phần bên phải.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Mọi mũi tên đều chỉ từ client sang server, và không có mũi tên nào đi ngược lại. PostgreSQL không bao giờ chủ động gọi API, và API không bao giờ chủ động gọi trình duyệt.
+      Vì API vừa là server vừa là client, nó chịu rủi ro từ cả hai phía: là server, nó phải chịu tải từ mọi trình duyệt; là client, nó phụ thuộc vào ba dịch vụ phía sau, và mỗi dịch vụ đều có thể chậm hoặc hỏng. Đây chính là đồ thị phụ thuộc ở Chương 1.1, giờ được đọc theo vai trò.</p>
+
+    <h3>4.2 Ba mô hình render</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  subgraph MPA["MPA — server render mọi trang"]
+    direction LR
+    M1["Trình duyệt"] -- "GET /documents" --> M2["Server ứng dụng<br/>truy vấn DB và render HTML"]
+    M2 -- "HTML hoàn chỉnh" --> M1
+  end
+  subgraph SPA["SPA — trình duyệt render, server trả JSON"]
+    direction LR
+    S1["Trình duyệt<br/>chạy JS và render"] -- "lần đầu: tải bundle" --> S2["Hosting file tĩnh<br/>index.html · JS · CSS"]
+    S1 -- "GET /api/documents" --> S3["API<br/>trả JSON"]
+  end
+  subgraph SSR["SSR — server render lần đầu, trình duyệt tiếp quản"]
+    direction LR
+    R1["Trình duyệt<br/>hydrate rồi chạy như SPA"] -- "lần đầu: GET /documents" --> R2["Render server Node.js<br/>chạy cùng code Vue"]
+    R2 -- "gọi API" --> R3["API"]
+  end
+  MPA ~~~ SPA
+  SPA ~~~ SSR
+      </pre>
+      <figcaption>Cùng một trang “Danh sách tài liệu” theo ba mô hình. Khác biệt nằm ở việc HTML được tạo ra ở đâu, và server phải chạy những gì.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Với SPA, phần server tách thành hai thứ rất khác nhau: hosting file tĩnh (rẻ, dễ scale, có thể đặt trên CDN) và API (chạy logic). Với SSR, có thêm một tier render chạy code giao diện, và tier này cần tài nguyên CPU cho mỗi lần tải trang đầu.
+      Lựa chọn mô hình render vì vậy là một quyết định về <em>hạ tầng và vận hành</em>, không chỉ là quyết định về frontend.</p>
+
+    <h3>4.3 Two-tier, three-tier và N-tier</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  subgraph T2["Two-tier"]
+    direction LR
+    A1["Client<br/>giao diện + logic nghiệp vụ"] -- "kết nối thẳng tới DB" --> A2[("Database")]
+  end
+  subgraph T3["Three-tier — EAP v0.1"]
+    direction LR
+    B1["Client<br/>giao diện"] -- "HTTP" --> B2["Application server<br/>logic nghiệp vụ"]
+    B2 -- "SQL" --> B3[("Database")]
+  end
+  subgraph TN["N-tier — EAP ở các phần sau"]
+    direction LR
+    C1["Client"] --> C2["Reverse proxy"] --> C3["API"]
+    C3 --> C4[("Database")]
+    C3 --> C5[("Cache")]
+    C3 --> C6["Hàng đợi và worker"]
+    C3 --> C7["LLM provider"]
+  end
+  T2 ~~~ T3
+  T3 ~~~ TN
+      </pre>
+      <figcaption>Mỗi tier thêm vào giải quyết một vấn đề cụ thể, và thêm một chặng mạng, một điểm có thể hỏng.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Bước từ two-tier sang three-tier di chuyển ranh giới tin cậy: trong two-tier, ranh giới nằm ngay trước database; trong three-tier, nó nằm trước application server, và database chỉ nói chuyện với một client duy nhất mà bạn kiểm soát.
+      Bước từ three-tier sang N-tier chủ yếu vì hiệu năng và độ tin cậy: cache để giảm tải database (Chương 4.8), hàng đợi để tách việc chậm khỏi request (Chương 4.12, 4.13), reverse proxy để xử lý TLS và phân phối tải (Chương 1.5, 4.7).</p>
+
+    <h3>4.4 Ranh giới tin cậy của EAP</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  subgraph U["Vùng không tin cậy"]
+    USER["Người dùng"] --> BR["Trình duyệt · SPA<br/>người dùng kiểm soát hoàn toàn"]
+  end
+  subgraph T["Vùng tin cậy — server của EAP"]
+    GATE["Kiểm tra tại ranh giới<br/>xác thực · phân quyền · validate"]
+    SVC["Logic nghiệp vụ"]
+    DB[("PostgreSQL")]
+    GATE --> SVC --> DB
+  end
+  subgraph E["Bên ngoài — tin cậy có giới hạn"]
+    LLM["Nhà cung cấp LLM<br/>output là dữ liệu chưa kiểm chứng"]
+  end
+  BR -- "HTTP request<br/>mọi trường đều có thể bị sửa" --> GATE
+  SVC -- "prompt" --> LLM
+  LLM -- "câu trả lời<br/>kiểm tra trước khi dùng" --> SVC
+  classDef boundary fill:#fde2e1,stroke:#c0362c,color:#1d2026
+  class GATE boundary
+      </pre>
+      <figcaption>Mọi request từ vùng không tin cậy phải đi qua điểm kiểm tra. Dữ liệu từ dịch vụ bên ngoài cũng không được dùng mà không kiểm tra.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> “Điểm kiểm tra” trong sơ đồ không nhất thiết là một thành phần riêng. Trong code, nó thường là middleware xác thực cộng với kiểm tra quyền trong service (Chương 1.8). Điều quan trọng là <b>không có đường nào vào vùng tin cậy mà không qua nó</b>.
+      Một endpoint mới quên gắn middleware xác thực là một lỗ hổng trên ranh giới. Đó là lý do Definition of Done ở <a href="c02.html">Chương 1.2</a> yêu cầu “endpoint mới có kiểm tra quyền” và test cách ly tenant.</p>
+
+    <h3>4.5 Polling, long polling và push</h3>
+    <figure class="diagram">
+      <pre class="mermaid">
+sequenceDiagram
+  participant C as Client
+  participant S as Server
+  Note over C,S: Short polling — hỏi định kỳ
+  C->>S: Có gì mới không?
+  S-->>C: Chưa có
+  C->>S: Có gì mới không? (5 giây sau)
+  S-->>C: Có, dữ liệu X
+  Note over C,S: Long polling — server giữ request
+  C->>S: Có gì mới không?
+  Note right of S: giữ request, tối đa 30 giây
+  S-->>C: Có, dữ liệu Y
+  C->>S: Có gì mới không? (hỏi lại ngay)
+  Note over C,S: Push — kết nối mở lâu dài
+  C->>S: Mở kết nối
+  S-->>C: Sự kiện 1
+  S-->>C: Sự kiện 2
+  S-->>C: Sự kiện 3
+      </pre>
+      <figcaption>Cả ba cách đều bắt đầu bằng request của client. Push không phá vỡ mô hình client-server, nó chỉ giữ cho kết nối do client mở được dùng lâu dài.</figcaption>
+    </figure>
+    <p><b>Giải thích.</b> Điểm chung quan trọng: ngay cả với push, <b>client vẫn là bên mở kết nối</b>. Server không bao giờ tự kết nối tới trình duyệt, vì trình duyệt không có địa chỉ công khai để nhận kết nối và thường nằm sau NAT (Chương 1.5).
+      Ba cách khác nhau ở chỗ đánh đổi giữa số request, độ trễ và số kết nối server phải giữ cùng lúc. Ví dụ 3 sẽ định lượng sự đánh đổi này.</p>
+  </section>
+
+  <!-- 5 ─────────────────────────────────────────────────────────────── -->
+  <section id="examples">
+    <h2>5. Practical Examples</h2>
+
+    <h3>Ví dụ 1 — Quyết định client-server của EAP v0.1</h3>
+    <aside class="callout" data-kind="case">
+      <p><b>Bối cảnh.</b> Đội EAP chọn cấu trúc cho phiên bản đầu. Người dùng là nhân viên doanh nghiệp, luôn đăng nhập trước khi dùng. Giao diện chính là chatbot và trang quản lý tài liệu, có tính tương tác cao. Đội có 2 frontend developer đã thạo Vue.</p>
+    </aside>
+    <p><b>Quyết định:</b> Vue SPA phục vụ dưới dạng file tĩnh, cùng một backend cung cấp REST API. Mọi kiểm tra quyền và dữ liệu đều ở server.</p>
+    <p><b>Lý do chọn SPA thay vì SSR:</b> mọi trang đều nằm sau đăng nhập nên SEO không có giá trị; giao diện chat tương tác cao hợp với SPA; file tĩnh rẻ và đơn giản để phục vụ; không cần vận hành thêm render server. <b>Đánh đổi chấp nhận:</b> lần tải đầu chậm hơn SSR một chút, và phải xử lý lệch phiên bản.</p>
+    <p><b>Các quy tắc ở ranh giới tin cậy</b>, được ghi thành ADR và đưa vào checklist review:</p>
+    <ul>
+      <li>Tenant và người dùng hiện tại luôn lấy từ session, không bao giờ từ tham số, body hay header do client gửi.</li>
+      <li>Mọi truy vấn dữ liệu nghiệp vụ đi qua service có tham số tenant bắt buộc. Repository không có hàm nào truy vấn mà không lọc theo tenant.</li>
+      <li>Mỗi endpoint nhận ID của một đối tượng phải kiểm tra quyền trên đối tượng đó, và trả 404 cho cả trường hợp “không tồn tại” lẫn “không có quyền”.</li>
+      <li>Body của request được kiểm tra theo schema. Chỉ những trường được liệt kê mới được dùng.</li>
+      <li>Quota câu hỏi được đếm và kiểm tra ở server.</li>
+    </ul>
+    <p><b>Xử lý lệch phiên bản:</b> API chỉ thêm trường mới, không đổi tên hay xóa trường trong vòng ít nhất một tuần sau khi frontend ngừng dùng chúng. SPA lắng nghe <code>vite:preloadError</code> và đề nghị người dùng tải lại trang. Hosting giữ file của hai phiên bản gần nhất.</p>
+
+    <h3>Ví dụ 2 — Hệ thống xác thực: trường <code>role</code> không ai để ý</h3>
+    <p><b>Bối cảnh.</b> Một ứng dụng có API cập nhật hồ sơ người dùng. Form trên giao diện chỉ có hai trường: tên hiển thị và ngôn ngữ. Backend viết theo cách ngắn gọn:</p>
+    <pre><code>// SAI: ghi toàn bộ body vào bản ghi người dùng
+app.patch("/api/me", requireAuth, async (req, res) =&gt; {
+  await userRepository.update(req.session.user.id, req.body);
+  res.status(204).end();
+});</code></pre>
+    <p><b>Vấn đề.</b> Bảng <code>users</code> còn có cột <code>role</code>. Một người dùng gửi <code>{"displayName": "An", "role": "admin"}</code> và trở thành admin. Giao diện không có trường <code>role</code>, nên kiểm thử qua giao diện không bao giờ phát hiện lỗi này.
+      Đây là lỗ hổng <b>mass assignment</b>, thuộc nhóm Broken Object Property Level Authorization trong OWASP API Security Top 10 bản 2023.</p>
+    <pre><code>// ĐÚNG: chỉ nhận những trường được phép thay đổi
+app.patch("/api/me", requireAuth, async (req, res) =&gt; {
+  const input = parseProfileUpdate(req.body); // chỉ trả về { displayName?, language? }, báo lỗi nếu sai kiểu
+  await userService.updateProfile(req.session.user.id, input);
+  res.status(204).end();
+});</code></pre>
+    <p><b>Bài học.</b> Giao diện không định nghĩa những gì server nhận. Server phải tự định nghĩa nó, bằng một danh sách trường được phép, không phải danh sách trường bị cấm. Danh sách cấm sẽ quên cột mới thêm vào sau này.</p>
+
+    <h3>Ví dụ 3 — E-commerce: trang theo dõi đơn hàng trong ngày khuyến mãi</h3>
+    <p><b>Bối cảnh.</b> Trong một đợt khuyến mãi lớn, khoảng 100.000 khách hàng cùng lúc mở trang theo dõi trạng thái đơn hàng. Trạng thái mỗi đơn chỉ thay đổi vài lần trong vài giờ.</p>
+    <p><b>Phân tích ba phương án:</b></p>
+    <table>
+      <thead><tr><th>Phương án</th><th>Request mỗi giây tới server</th><th>Kết nối mở cùng lúc</th><th>Độ trễ khi trạng thái đổi</th></tr></thead>
+      <tbody>
+        <tr><td>Short polling mỗi 2 giây</td><td>100.000 / 2 = 50.000, gần như tất cả trả về “không đổi”</td><td>Thấp (mỗi request ngắn)</td><td>Tới 2 giây</td></tr>
+        <tr><td>Short polling mỗi 30 giây</td><td>Khoảng 3.300</td><td>Thấp</td><td>Tới 30 giây</td></tr>
+        <tr><td>Long polling, chờ tối đa 30 giây</td><td>Khoảng 3.300 (chủ yếu là kết nối lại khi hết giờ chờ)</td><td>Khoảng 100.000</td><td>Gần như ngay lập tức</td></tr>
+        <tr><td>SSE</td><td>Gần như không, ngoài lúc kết nối lại</td><td>Khoảng 100.000</td><td>Gần như ngay lập tức</td></tr>
+      </tbody>
+    </table>
+    <p><b>Lựa chọn và lý do.</b> Khách hàng không cần biết trạng thái đơn hàng trong vòng 2 giây. Polling mỗi 30 giây, cộng thêm thông báo qua email hoặc ứng dụng di động khi đơn chuyển trạng thái quan trọng, cho chi phí thấp nhất và không cần hạ tầng giữ 100.000 kết nối.
+      Phương án polling mỗi 2 giây, vốn thường là cách viết đầu tiên, tạo ra 50.000 request mỗi giây chỉ để trả lời “không có gì mới”, đúng vào lúc hệ thống chịu tải cao nhất. Đây là ví dụ cho thấy một quyết định nhỏ ở client có thể quyết định tải của server.</p>
+    <aside class="callout" data-kind="practice">
+      <p>Khi dùng polling: thêm độ ngẫu nhiên (jitter) vào chu kỳ để các client không hỏi cùng lúc; giãn chu kỳ khi tab không được hiển thị (Page Visibility API); và cho server khả năng trả về chu kỳ đề nghị, để có thể giảm tần suất khi quá tải mà không cần deploy lại client.</p>
+    </aside>
+
+    <h3>Ví dụ 4 — Floor Map kiosk: khi client nằm ở nơi công cộng</h3>
+    <p><b>Bối cảnh.</b> Theo lời giải ở <a href="c02.html">Chương 1.2</a> và ví dụ ở <a href="c03.html">Chương 1.3</a>, kiosk là một client khá dày: lưu dữ liệu bản đồ và cửa hàng cục bộ, chạy được khi mất mạng, và định kỳ đồng bộ từ server.</p>
+    <p><b>Vấn đề.</b> Kiosk đặt ở hành lang trung tâm thương mại. Bất kỳ ai cũng có thể tiếp cận nó. Nếu ai đó thoát được khỏi ứng dụng toàn màn hình, hoặc tháo ổ lưu trữ ra, họ có mọi thứ trên máy, kể cả thông tin mà kiosk dùng để gọi server.</p>
+    <p><b>Thiết kế theo ranh giới tin cậy.</b> Coi chính kiosk là <b>client không tin cậy</b>, giống trình duyệt:</p>
+    <ul>
+      <li>Mỗi kiosk có thông tin xác thực riêng, chỉ cho phép <em>đọc</em> dữ liệu công khai của đúng trung tâm thương mại đó. Không bao giờ dùng chung thông tin đăng nhập của trang quản trị.</li>
+      <li>Thông tin xác thực của một kiosk có thể bị thu hồi riêng lẻ mà không ảnh hưởng 39 kiosk còn lại.</li>
+      <li>Dữ liệu trên kiosk chỉ là dữ liệu công khai, thứ vốn được hiển thị trên màn hình. Không có dữ liệu nội bộ nào cần bảo vệ nằm trên máy.</li>
+      <li>Nếu kiosk gửi dữ liệu lên (thống kê lượt tìm kiếm), server kiểm tra định dạng và giới hạn tần suất như với mọi client khác.</li>
+    </ul>
+    <p><b>Kết quả.</b> Mất một kiosk, trường hợp xấu nhất, chỉ lộ dữ liệu vốn đã công khai, và chỉ cần thu hồi một thông tin xác thực. <b>Đánh đổi:</b> phải quản lý thông tin xác thực cho từng thiết bị, việc này cần một quy trình cấp và thu hồi khi lắp đặt.</p>
+  </section>
+
+  <!-- 6 ─────────────────────────────────────────────────────────────── -->
+  <section id="pros-cons">
+    <h2>6. Advantages and Disadvantages</h2>
+    <p>Đánh giá kiến trúc client-server three-tier với SPA, cấu trúc mà EAP chọn và cũng là cấu trúc mặc định của phần lớn ứng dụng nghiệp vụ hiện nay.</p>
+    <div class="pros-cons">
+      <div>
+        <h4>Ưu điểm</h4>
+        <ul>
+          <li>Một nguồn sự thật cho dữ liệu, và một nơi thực thi quy tắc nghiệp vụ và phân quyền.</li>
+          <li>Secret và tài nguyên đắt nằm ở nơi được kiểm soát.</li>
+          <li>Server deploy độc lập, có hiệu lực với mọi người dùng ngay lập tức.</li>
+          <li>Một API phục vụ được nhiều loại client.</li>
+          <li>Frontend (file tĩnh) và backend (API) có thể scale theo cách khác nhau.</li>
+        </ul>
+      </div>
+      <div>
+        <h4>Nhược điểm</h4>
+        <ul>
+          <li>Mọi tương tác chịu độ trễ mạng và có thể thất bại theo cách mơ hồ (không có phản hồi).</li>
+          <li>Server là điểm tập trung tải và có thể là SPOF.</li>
+          <li>Không dùng được khi mất mạng, trừ khi client được thiết kế dày hơn.</li>
+          <li>Phải duy trì hợp đồng API và xử lý lệch phiên bản.</li>
+          <li>Server không thể chủ động liên lạc với client nếu không có cơ chế bổ sung.</li>
+        </ul>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:24%">Khía cạnh</th><th>Đánh giá</th></tr></thead>
+      <tbody>
+        <tr><td>Giới hạn</td><td>Không phù hợp khi yêu cầu chính là hoạt động không cần mạng, hoặc khi không thể có server trung tâm (một số ứng dụng P2P, thiết bị biên).</td></tr>
+        <tr><td>Chi phí triển khai</td><td>Thấp, vì mọi framework và nền tảng hosting đều hỗ trợ mô hình này sẵn.</td></tr>
+        <tr><td>Độ phức tạp</td><td>Trung bình. Phần khó không nằm ở cấu trúc mà ở kỷ luật tại ranh giới tin cậy và ở việc xử lý lỗi mạng.</td></tr>
+        <tr><td>Khả năng mở rộng quy mô</td><td>Frontend tĩnh gần như không giới hạn. API có thể scale ngang nếu stateless (Chương 1.3). Database là điểm khó nhất (Phần II, IV).</td></tr>
+        <tr><td>Khả năng bảo trì</td><td>Tốt nếu hợp đồng API rõ ràng và có phiên bản. Kém nếu client và server được thay đổi đồng thời mà không có hợp đồng.</td></tr>
+        <tr><td>Khi nào cân nhắc mô hình khác</td><td>Cần SEO hoặc tải trang đầu rất nhanh cho trang công khai (SSR, SSG); ứng dụng CRUD đơn giản cần ra mắt rất nhanh (BaaS two-tier có kiểm soát bằng chính sách); cần hoạt động offline (client dày với đồng bộ).</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7 ─────────────────────────────────────────────────────────────── -->
+  <section id="tradeoffs">
+    <h2>7. Trade-off Analysis</h2>
+
+    <h3>7.1 MPA, SPA hay SSR?</h3>
+    <table>
+      <thead><tr><th>Câu hỏi quyết định</th><th>Nghiêng về MPA</th><th>Nghiêng về SPA</th><th>Nghiêng về SSR / SSG</th></tr></thead>
+      <tbody>
+        <tr><td>Trang có cần được tìm kiếm không?</td><td>Có</td><td>Không (sau đăng nhập)</td><td>Có</td></tr>
+        <tr><td>Mức độ tương tác</td><td>Thấp: form, danh sách</td><td>Cao: chat, kéo thả, cập nhật liên tục</td><td>Cao, nhưng cần nội dung hiện ngay</td></tr>
+        <tr><td>Năng lực đội</td><td>Mạnh backend</td><td>Mạnh frontend</td><td>Cần hiểu cả hai môi trường chạy</td></tr>
+        <tr><td>Hạ tầng sẵn có</td><td>Server ứng dụng</td><td>Hosting tĩnh + API</td><td>Thêm render server</td></tr>
+        <tr><td>Thiết bị người dùng</td><td>Yếu, mạng chậm</td><td>Đủ mạnh</td><td>Đa dạng, cần tải đầu nhanh</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="context">
+      <p>Một sản phẩm thường cần nhiều mô hình cho nhiều phần. Trang giới thiệu và tài liệu công khai cần SEO, nên dùng SSG hoặc SSR. Ứng dụng sau đăng nhập cần tương tác, nên dùng SPA. Không cần ép cả sản phẩm vào một mô hình. Bài tập của chương xét đúng tình huống này.</p>
+    </aside>
+
+    <h3>7.2 Cơ chế cập nhật từ server</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>Short polling</th><th>Long polling</th><th>SSE</th><th>WebSocket</th></tr></thead>
+      <tbody>
+        <tr><td>Chiều dữ liệu</td><td>Client hỏi</td><td>Client hỏi</td><td>Server → client</td><td>Hai chiều</td></tr>
+        <tr><td>Độ trễ</td><td>Tới một chu kỳ</td><td>Thấp</td><td>Thấp</td><td>Thấp</td></tr>
+        <tr><td>Tải request rỗng</td><td>Cao</td><td>Thấp</td><td>Không</td><td>Không</td></tr>
+        <tr><td>Kết nối mở cùng lúc</td><td>Ít</td><td>Nhiều</td><td>Nhiều</td><td>Nhiều</td></tr>
+        <tr><td>Tương thích proxy, cache, công cụ HTTP</td><td>Hoàn toàn</td><td>Tốt, cần chỉnh timeout</td><td>Tốt, cần tắt buffering ở proxy</td><td>Cần cấu hình riêng</td></tr>
+        <tr><td>Tự kết nối lại</td><td>Không cần</td><td>Tự viết</td><td>Có sẵn trong trình duyệt (<code>EventSource</code>)</td><td>Tự viết</td></tr>
+        <tr><td>Phù hợp khi</td><td>Dữ liệu đổi chậm, chấp nhận trễ</td><td>Cần nhanh nhưng hạ tầng chỉ hỗ trợ HTTP thường</td><td>Luồng sự kiện một chiều, streaming câu trả lời</td><td>Tương tác hai chiều liên tục: cộng tác, game</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.3 Two-tier qua BaaS hay three-tier?</h3>
+    <table>
+      <thead><tr><th>Tiêu chí</th><th>BaaS two-tier (Supabase, Firebase)</th><th>Three-tier với API riêng</th></tr></thead>
+      <tbody>
+        <tr><td>Tốc độ ra mắt</td><td>Rất nhanh</td><td>Chậm hơn</td></tr>
+        <tr><td>Nơi thực thi phân quyền</td><td>Chính sách trong database</td><td>Code của tier ứng dụng</td></tr>
+        <tr><td>Quy tắc nghiệp vụ phức tạp</td><td>Khó; thường cần thêm function phía server</td><td>Tự nhiên</td></tr>
+        <tr><td>Kiểm thử phân quyền</td><td>Phải kiểm thử chính sách của database</td><td>Kiểm thử code thông thường</td></tr>
+        <tr><td>Phụ thuộc nhà cung cấp</td><td>Cao</td><td>Thấp hơn</td></tr>
+        <tr><td>Phù hợp cho EAP</td><td>Không: cần gọi LLM bằng secret, quota, cách ly tenant phức tạp</td><td>Có</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 8 ─────────────────────────────────────────────────────────────── -->
+  <section id="mistakes">
+    <h2>8. Common Mistakes</h2>
+
+    <h3>Sai lầm 1: Lấy danh tính hoặc tenant từ dữ liệu client gửi</h3>
+    <p><b>Biểu hiện:</b> <code>tenantId</code>, <code>userId</code> hay <code>role</code> được đọc từ query, body hoặc header tùy ý. <b>Vì sao sai:</b> client có thể gửi bất kỳ giá trị nào. <b>Hậu quả:</b> đọc hoặc sửa dữ liệu của người khác, của tenant khác.
+      <b>Cách tránh:</b> danh tính chỉ lấy từ session hoặc token đã được server kiểm chứng; test tự động thử truy cập dữ liệu của tenant khác.</p>
+
+    <h3>Sai lầm 2: Ẩn nút trên giao diện thay cho phân quyền</h3>
+    <p><b>Biểu hiện:</b> nút “Xóa” chỉ hiện với admin, nhưng endpoint xóa chỉ kiểm tra “đã đăng nhập”. <b>Vì sao sai:</b> giao diện chỉ là một trong nhiều cách gửi request. <b>Hậu quả:</b> bất kỳ người dùng nào biết endpoint đều xóa được. <b>Cách tránh:</b> mỗi endpoint tự kiểm tra quyền; giao diện chỉ phản ánh quyền đó.</p>
+
+    <h3>Sai lầm 3: Coi lời gọi qua mạng như lời gọi hàm</h3>
+    <p><b>Biểu hiện:</b> gọi API không đặt timeout; không xử lý trường hợp không có phản hồi; gọi API trong vòng lặp cho từng phần tử. <b>Vì sao sai:</b> vi phạm các ngộ nhận “mạng luôn tin cậy” và “độ trễ bằng không”.
+      <b>Hậu quả:</b> giao diện treo vô thời hạn; người dùng bấm lại và tạo bản ghi trùng; trang chậm vì hàng trăm request tuần tự. <b>Cách tránh:</b> luôn có timeout; thiết kế cho trường hợp không có phản hồi; gộp request (Chương 1.7, 5.15).</p>
+
+    <h3>Sai lầm 4: Bỏ qua lệch phiên bản</h3>
+    <p><b>Biểu hiện:</b> đổi tên trường trong API và deploy cùng lúc với frontend, giả định mọi người dùng nhận frontend mới ngay. <b>Vì sao sai:</b> tab cũ và ứng dụng di động cũ vẫn chạy. <b>Hậu quả:</b> lỗi chỉ xảy ra với một số người dùng, khó tái hiện.
+      <b>Cách tránh:</b> thay đổi API theo hướng tương thích ngược; tách “thêm mới” và “xóa cũ” thành hai lần deploy cách nhau đủ lâu; xử lý lỗi tải file code trong SPA.</p>
+
+    <h3>Sai lầm 5: Chọn mô hình render hoặc cơ chế realtime theo trào lưu</h3>
+    <p><b>Biểu hiện:</b> dùng SSR cho một công cụ nội bộ sau đăng nhập; dùng WebSocket cho dữ liệu đổi vài phút một lần. <b>Vì sao sai:</b> mỗi lựa chọn có chi phí vận hành, và lợi ích chỉ có trong một số điều kiện.
+      <b>Hậu quả:</b> thêm hạ tầng phải vận hành mà không có lợi ích tương xứng. <b>Cách tránh:</b> bắt đầu từ yêu cầu: SEO? độ trễ chấp nhận được? số kết nối đồng thời?</p>
+
+    <h3>Sai lầm 6: Đặt secret hoặc quyền rộng vào client dày</h3>
+    <p><b>Biểu hiện:</b> ứng dụng desktop, di động hoặc kiosk chứa mật khẩu database, API key có quyền ghi, hoặc tài khoản quản trị dùng chung. <b>Vì sao sai:</b> client dày vẫn là client, nằm ngoài ranh giới tin cậy. Mã nhị phân có thể bị dịch ngược.
+      <b>Hậu quả:</b> một thiết bị bị lộ là cả hệ thống bị lộ. <b>Cách tránh:</b> thông tin xác thực riêng cho từng thiết bị, quyền tối thiểu, thu hồi được.</p>
+  </section>
+
+  <!-- 9 ─────────────────────────────────────────────────────────────── -->
+  <section id="knowledge-check">
+    <h2>9. Knowledge Check</h2>
+    <p>Tự trả lời trước, ghi ra giấy, rồi mới mở đáp án.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Khái niệm</span> Điều gì xác định một thành phần là client hay server? Trong EAP v0.1, process API đóng vai trò gì đối với từng thành phần nó giao tiếp?</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt MPA, SPA và SSR theo ba tiêu chí: HTML được tạo ở đâu, server phải chạy những gì, và rủi ro lệch phiên bản.</li>
+      <li data-type="distinguish"><span class="q-type">Phân biệt</span> Phân biệt short polling, long polling, SSE và webhook. Vì sao webhook không dùng được để server báo cho trình duyệt?</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Giải thích nguyên lý “không bao giờ tin dữ liệu từ client”. Liệt kê bốn việc server phải làm với một request vượt ranh giới tin cậy.</li>
+      <li data-type="principle"><span class="q-type">Nguyên lý</span> Nêu ba lý do three-tier trở thành mặc định thay cho two-tier. Các nền tảng như Supabase quay lại two-tier bằng cách nào mà vẫn giữ được an toàn?</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Sau một lần deploy, một số người dùng EAP báo lỗi “không tải được trang Cài đặt”, trong khi người khác dùng bình thường. Tải lại trang thì hết lỗi. Phân tích nguyên nhân và đề xuất cách phòng.</li>
+      <li data-type="scenario"><span class="q-type">Tình huống</span> Đội muốn cho admin thấy ngay khi một admin khác của cùng tenant upload tài liệu mới. Ước tính có 2.000 admin đang online vào giờ cao điểm. Bạn chọn cơ chế nào? Nêu lý do và điều bạn đánh đổi.</li>
+      <li data-type="evaluate"><span class="q-type">Đánh giá</span> Một developer đề xuất: “Để chatbot phản hồi nhanh hơn, hãy để trình duyệt gọi thẳng API của nhà cung cấp LLM, server chỉ cấp danh sách đoạn tài liệu liên quan.” Đánh giá đề xuất này theo kiến thức của chương.</li>
+    </ol>
+    <div class="answers">
+      <h3>Đáp án và giải thích</h3>
+      <details class="answer"><summary>Câu 1</summary><div>
+        <p>Vai trò được xác định bởi việc <b>ai chủ động khởi tạo</b> lượt giao tiếp. Bên gửi yêu cầu là client, bên chờ và phản hồi là server. Đây là vai trò trong một lượt giao tiếp, không phải thuộc tính cố định của một máy hay process.</p>
+        <p>Process API là <b>server</b> đối với Vue SPA (và các client tương lai), và là <b>client</b> đối với PostgreSQL, nhà cung cấp LLM và dịch vụ email. Vì vậy nó chịu cả tải từ phía trước lẫn rủi ro phụ thuộc từ phía sau.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 2</summary><div>
+        <p><b>MPA:</b> HTML tạo ở server cho mọi trang. Server chạy ứng dụng render cùng database. Rủi ro lệch phiên bản thấp, vì mỗi lần điều hướng đều nhận trang mới.</p>
+        <p><b>SPA:</b> HTML được JavaScript tạo trong trình duyệt. Server chỉ cần hosting file tĩnh và API. Rủi ro lệch phiên bản cao, vì một tab có thể chạy bundle cũ nhiều ngày.</p>
+        <p><b>SSR:</b> HTML lần đầu được tạo ở server bằng cùng code giao diện, sau đó trình duyệt hydrate và tiếp quản. Server cần thêm render server Node.js cùng API. Rủi ro lệch phiên bản ở mức trung bình: sau lần tải đầu, nó cũng có thể chạy lâu như SPA.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 3</summary><div>
+        <p><b>Short polling:</b> client hỏi định kỳ. <b>Long polling:</b> client hỏi, server giữ request tới khi có dữ liệu hoặc hết giờ chờ. <b>SSE:</b> client mở một kết nối HTTP lâu dài, server gửi sự kiện một chiều qua đó. <b>Webhook:</b> server A gửi request HTTP tới địa chỉ mà server B đã đăng ký khi có sự kiện.</p>
+        <p>Webhook đòi hỏi bên nhận có địa chỉ công khai và chờ nhận kết nối. Trình duyệt không phải là server: nó không nghe kết nối đến và thường nằm sau NAT. Vì vậy với trình duyệt, kết nối luôn phải do trình duyệt mở.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 4</summary><div>
+        <p>Mọi thứ phía client đều do người dùng kiểm soát. Server không biết request đến từ giao diện của mình hay do ai đó tự viết. Vì vậy server phải đúng với mọi request có thể có, không chỉ với request mà giao diện gửi.</p>
+        <p>Bốn việc: (1) <b>xác thực</b> bằng thông tin server kiểm chứng được; (2) <b>phân quyền theo từng đối tượng</b> cụ thể; (3) <b>kiểm tra dữ liệu vào</b> về kiểu, phạm vi, kích thước, và chỉ nhận trường được phép; (4) <b>tính lại ở server</b> những giá trị quan trọng như giá, quota, quyền.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 5</summary><div>
+        <p>Ba lý do (chọn ba trong số): thông tin truy cập database không nằm trên client; quy tắc nghiệp vụ được thực thi ở một nơi mà client không sửa được; database được bảo vệ khỏi số lượng kết nối lớn nhờ connection pool; schema có thể thay đổi phía sau API.</p>
+        <p>BaaS dời ranh giới tin cậy vào database: client dùng một khóa công khai có quyền rất hạn chế, và mỗi bảng có chính sách (Row Level Security của PostgreSQL trong Supabase, Security Rules trong Firebase) quyết định người dùng nào được đọc, ghi hàng nào, dựa trên danh tính đã xác thực. An toàn của hệ thống khi đó phụ thuộc hoàn toàn vào việc chính sách được viết và kiểm thử đúng.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 6</summary><div>
+        <p><b>Nguyên nhân có khả năng cao nhất:</b> lệch phiên bản của SPA. Những người gặp lỗi đã mở tab từ trước khi deploy. Trang Cài đặt được tải theo nhu cầu (lazy loading) từ một file có tên chứa mã băm của phiên bản cũ. Deploy mới đã xóa file này, nên tab cũ không tải được. Tải lại trang thì nhận bundle mới và hết lỗi.
+          Khả năng thứ hai: frontend cũ gọi một trường API đã bị đổi tên.</p>
+        <p><b>Cách phòng:</b> giữ file của vài phiên bản trước trên hosting; bắt sự kiện <code>vite:preloadError</code> để đề nghị tải lại trang; giữ API tương thích ngược trong khoảng thời gian một tab có thể còn mở.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7</summary><div>
+        <p>Phân tích yêu cầu trước: upload tài liệu là sự kiện hiếm (vài lần mỗi ngày mỗi tenant), và chậm vài chục giây không ảnh hưởng công việc.</p>
+        <p><b>Lựa chọn hợp lý cho v0.1:</b> short polling với chu kỳ khoảng 30 giây, chỉ khi tab đang hiển thị, có jitter. Tải khoảng 2.000 / 30 ≈ 67 request mỗi giây, rất nhỏ, và mỗi request là một truy vấn đơn giản có index. Không cần hạ tầng mới. <b>Đánh đổi:</b> thông báo trễ tới 30 giây.</p>
+        <p>Nếu sau này có nhiều loại sự kiện thời gian thực (streaming câu trả lời đã dùng SSE), có thể gộp thông báo vào một kênh SSE chung. Khi đó cần xem xét chi phí giữ 2.000 kết nối và hành vi khi deploy. WebSocket không cần thiết vì không có luồng dữ liệu từ client lên.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 8</summary><div>
+        <p><b>Về ranh giới tin cậy:</b> trình duyệt muốn gọi nhà cung cấp LLM thì phải có API key. Key nằm trong trình duyệt nghĩa là mọi người dùng đều có nó (Chương 1.3). Ngay cả khi dùng key tạm thời có giới hạn, server mất khả năng kiểm soát: quota theo tenant, ghi log, lọc nội dung, kiểm tra output, và quyết định đoạn tài liệu nào được đưa vào prompt.
+          Người dùng có thể sửa prompt tùy ý, kể cả chèn đoạn tài liệu của tenant khác nếu lấy được.</p>
+        <p><b>Về lợi ích:</b> phần lớn độ trễ nằm ở thời gian LLM sinh câu trả lời (vài giây). Một chặng qua server chỉ thêm khoảng vài chục mili giây. Lợi ích rất nhỏ so với rủi ro.</p>
+        <p><b>Kết luận:</b> không chấp nhận. Muốn phản hồi <em>cảm nhận</em> nhanh hơn, hãy stream câu trả lời từ server tới trình duyệt (Chương 1.6), và tối ưu phần truy xuất tài liệu trên server.</p>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- 10 ────────────────────────────────────────────────────────────── -->
+  <section id="exercise">
+    <h2>10. Practical Exercise</h2>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>EAP đã có Vue SPA và REST API như Ví dụ 1. Ban lãnh đạo muốn mở rộng thêm ba kênh trong năm nay:</p>
+      <ol>
+        <li><b>Cổng trợ giúp công khai</b> cho mỗi tenant: tenant chọn một phần tài liệu để công khai cho khách hàng của họ (hướng dẫn sử dụng sản phẩm, câu hỏi thường gặp), kèm một ô hỏi đáp với chatbot. Trang phải được công cụ tìm kiếm tìm thấy.</li>
+        <li><b>Ứng dụng di động</b> cho nhân viên, có chức năng như giao diện web.</li>
+        <li><b>Bot trong Microsoft Teams</b>: nhân viên hỏi trực tiếp trong Teams. Nền tảng Teams gửi tin nhắn của người dùng tới một endpoint của EAP và nhận câu trả lời.</li>
+      </ol>
+      <h4>Yêu cầu</h4>
+      <ul>
+        <li>Thiết kế cấu trúc client-server cho cả bốn kênh (kể cả web hiện có), áp dụng kiến thức của chương.</li>
+        <li>Mọi lựa chọn phải có lý do và nêu điều đánh đổi.</li>
+      </ul>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>Dữ liệu của tenant chỉ được công khai trong phạm vi tenant đã chọn. Mọi dữ liệu khác vẫn phải cách ly tuyệt đối.</li>
+        <li>Đội vẫn là 6 người. Tránh thêm hạ tầng không thật sự cần.</li>
+        <li>Ứng dụng di động có thể chưa được người dùng cập nhật trong nhiều tháng.</li>
+        <li>Câu hỏi từ cổng công khai không có người dùng đăng nhập, và phải tính vào chi phí LLM của tenant sở hữu cổng.</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol>
+        <li>Chọn mô hình render cho cổng trợ giúp công khai và giải thích. Giao diện web chính có cần đổi không?</li>
+        <li>Vẽ sơ đồ các tier và ranh giới tin cậy cho cả bốn kênh. Với mỗi kênh, nêu danh tính của request được xác định thế nào.</li>
+        <li>Liệt kê các rủi ro mới mà cổng công khai đưa vào, và kiểm tra cần có ở server cho mỗi rủi ro.</li>
+        <li>Nêu cách xử lý lệch phiên bản với ứng dụng di động.</li>
+        <li>Với mỗi kênh, chọn cơ chế để hiển thị câu trả lời của chatbot (streaming hay không, cơ chế gì).</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li><b>Đạt (L2–L3):</b> chọn SSR hoặc SSG cho cổng công khai có lý do; mọi kênh đi qua cùng API với kiểm tra ở server; nhận ra cổng công khai là vùng không xác thực.</li>
+        <li><b>Tốt (L3):</b> xác định danh tính riêng cho từng kênh (session, token di động, xác minh request từ Teams, tenant của cổng xác định theo tên miền chứ không theo tham số); có giới hạn tần suất và quota cho cổng công khai; có chiến lược phiên bản API cho di động.</li>
+        <li><b>Xuất sắc (L4):</b> nhận ra rủi ro tài liệu công khai và nội bộ bị trộn trong truy xuất, và đề xuất kiểm soát ngay ở tầng truy vấn; nhận ra cổng công khai mở ra rủi ro lạm dụng chi phí LLM và prompt injection; đề xuất cách tổ chức để không phải viết lại logic cho mỗi kênh.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>Câu hỏi đầu tiên cho mỗi kênh: request này đến từ ai, và server kiểm chứng điều đó bằng gì?</li>
+        <li>Với cổng công khai: nếu tenant được xác định bằng một tham số trong URL, điều gì ngăn ai đó đổi tham số đó? Tên miền hoặc đường dẫn của cổng có thể giúp gì?</li>
+        <li>Một người không đăng nhập có thể gửi 100.000 câu hỏi. Ai trả tiền LLM?</li>
+        <li>Bốn kênh khác nhau ở cách nhận request và trả kết quả. Logic hỏi đáp có cần khác nhau không?</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo</summary><div>
+      <p><b>1. Mô hình render.</b> Cổng trợ giúp công khai dùng <b>SSR hoặc SSG</b>. Nội dung tài liệu công khai ít thay đổi nên SSG (render lại khi tenant cập nhật tài liệu) là lựa chọn rẻ nhất: file tĩnh, nhanh, tìm kiếm tốt. Ô hỏi đáp là một thành phần tương tác nhỏ chạy phía client, gọi API.
+        Nếu nội dung cần cá nhân hóa theo người xem thì dùng SSR. Giao diện web chính <b>không cần đổi</b>: nó vẫn nằm sau đăng nhập, không cần SEO. <b>Đánh đổi:</b> thêm một quy trình build cho cổng công khai, và hai cách render trong cùng sản phẩm.</p>
+      <p><b>2. Tier, ranh giới và danh tính.</b> Cả bốn kênh đi qua cùng một API, và cùng gọi một service hỏi đáp. Mỗi kênh chỉ có một lớp mỏng riêng để nhận request và định dạng kết quả, theo nguyên tắc tách logic nghiệp vụ khỏi framework ở <a href="c03.html">Chương 1.3</a>.</p>
+      <table>
+        <thead><tr><th>Kênh</th><th>Danh tính và tenant xác định bằng</th><th>Quyền</th></tr></thead>
+        <tbody>
+          <tr><td>Web</td><td>Session cookie do server quản lý</td><td>Theo người dùng và phòng ban</td></tr>
+          <tr><td>Di động</td><td>Token cấp sau khi đăng nhập, có hạn và thu hồi được (Chương 6.9)</td><td>Như web</td></tr>
+          <tr><td>Teams</td><td>Server xác minh request thật sự đến từ nền tảng Teams theo cơ chế của nền tảng, rồi ánh xạ tài khoản Teams sang người dùng EAP đã liên kết trước</td><td>Như người dùng đã liên kết; tài khoản chưa liên kết thì bị từ chối</td></tr>
+          <tr><td>Cổng công khai</td><td>Không có người dùng. Tenant xác định từ tên miền hoặc đường dẫn của cổng, ánh xạ ở server, không từ tham số trong request</td><td>Chỉ đọc, và chỉ tài liệu tenant đánh dấu công khai</td></tr>
+        </tbody>
+      </table>
+      <p><b>3. Rủi ro mới của cổng công khai và kiểm tra ở server.</b></p>
+      <ul>
+        <li><b>Lộ tài liệu nội bộ qua câu trả lời:</b> truy xuất phải lọc theo tenant <em>và</em> cờ công khai ngay trong truy vấn, không lọc sau khi đã lấy kết quả. Có test tự động: hỏi cổng công khai về nội dung chỉ có trong tài liệu nội bộ, kết quả không được chứa nội dung đó.</li>
+        <li><b>Lạm dụng chi phí LLM:</b> giới hạn tần suất theo địa chỉ IP và theo cổng; quota riêng cho cổng công khai trong tổng quota của tenant; giới hạn độ dài câu hỏi; tenant có thể tắt chatbot của cổng.</li>
+        <li><b>Prompt injection:</b> câu hỏi đến từ người lạ. Không để output của LLM điều khiển bất kỳ hành động nào ngoài hiển thị văn bản đã escape (Chương 8.19).</li>
+        <li><b>Thu thập dữ liệu tự động:</b> nội dung đã công khai thì chấp nhận được, nhưng ô hỏi đáp cần giới hạn tần suất như trên.</li>
+      </ul>
+      <p><b>4. Lệch phiên bản với di động.</b> API phải tương thích ngược trong thời gian dài, tính bằng tháng. Chỉ thêm trường, không đổi nghĩa trường cũ. Ứng dụng gửi số phiên bản trong mỗi request để server biết phiên bản nào còn được dùng.
+        Server có thể trả về thông báo “phiên bản quá cũ, vui lòng cập nhật” cho các phiên bản dưới mức tối thiểu. Thay đổi lớn thì dùng phiên bản API mới (Chương 1.7). <b>Đánh đổi:</b> server phải duy trì code cho nhiều phiên bản cùng lúc.</p>
+      <p><b>5. Cơ chế hiển thị câu trả lời.</b> Web và cổng công khai: streaming qua SSE hoặc streaming response, vì đều là trình duyệt và câu trả lời dài vài giây. Di động: streaming nếu thư viện HTTP trên di động hỗ trợ tốt, nếu không thì chờ câu trả lời đầy đủ kèm chỉ báo đang xử lý.
+        Teams: theo cơ chế của nền tảng. Thường server nhận tin nhắn, trả lời nhanh để xác nhận, rồi gửi câu trả lời sau qua API của nền tảng khi LLM sinh xong. Đây là ví dụ của mô hình bất đồng bộ sẽ học ở Chương 4.14.</p>
+    </div></details>
+  </section>
+
+  <!-- 11 ────────────────────────────────────────────────────────────── -->
+  <section id="summary">
+    <h2>11. Chapter Summary</h2>
+    <ul>
+      <li>Client là bên <b>chủ động</b> gửi yêu cầu, server là bên chờ và phản hồi. Đó là vai trò trong một lượt giao tiếp. Process API của EAP vừa là server (với trình duyệt) vừa là client (với PostgreSQL, LLM, email).</li>
+      <li>Tách client và server mang lại một nguồn sự thật, kiểm soát, bảo mật và triển khai độc lập. Cái giá là mạng (tám ngộ nhận về điện toán phân tán, đặc biệt là khả năng <b>không có phản hồi</b>), điểm tập trung tải, hợp đồng API và lệch phiên bản.</li>
+      <li>MPA, SPA, SSR và SSG khác nhau ở nơi HTML được tạo ra, kéo theo khác nhau về hạ tầng, SEO, tải trang đầu và lệch phiên bản. Một sản phẩm có thể dùng nhiều mô hình cho nhiều phần.</li>
+      <li><b>Không bao giờ tin dữ liệu từ client.</b> Tại ranh giới tin cậy: xác thực, phân quyền theo từng đối tượng, kiểm tra dữ liệu vào với danh sách trường được phép, tính lại giá trị quan trọng ở server. Output của LLM và thiết bị ở nơi công cộng cũng nằm ngoài ranh giới.</li>
+      <li>Three-tier là mặc định vì giữ thông tin truy cập database, quy tắc nghiệp vụ và kết nối database ở nơi được kiểm soát. Mỗi tier thêm vào phải giải quyết một vấn đề cụ thể.</li>
+      <li>Server không tự liên lạc với client. Polling, long polling, SSE và WebSocket đều bắt đầu bằng kết nối do client mở. Chọn cơ chế theo độ trễ chấp nhận được, tần suất thay đổi và số kết nối.</li>
+    </ul>
+    <p><b>Chương tiếp theo:</b> <a href="c05.html">1.5 Networking Fundamentals</a>. Chương này coi mạng là một đường nối giữa client và server. Chương 1.5 mở đường nối đó ra: dữ liệu đi qua những tầng nào, địa chỉ và cổng hoạt động ra sao, vì sao trình duyệt không nhận được kết nối đến, và khi request thất bại thì nên tìm nguyên nhân ở tầng nào.</p>
+  </section>
+
+  <section id="references">
+    <h2>Tài liệu tham khảo</h2>
+    <ul>
+      <li>L. Peter Deutsch, James Gosling — “The Eight Fallacies of Distributed Computing” (Sun Microsystems, thập niên 1990). Phân tích chi tiết: Arnon Rotem-Gal-Oz, “Fallacies of Distributed Computing Explained”.</li>
+      <li>OWASP — <i>OWASP Top 10: 2021</i>, A01 Broken Access Control. <a href="https://owasp.org/Top10/">owasp.org/Top10</a></li>
+      <li>OWASP — <i>API Security Top 10: 2023</i>, API1 Broken Object Level Authorization, API3 Broken Object Property Level Authorization. <a href="https://owasp.org/API-Security/">owasp.org/API-Security</a></li>
+      <li>IETF RFC 6455 — <i>The WebSocket Protocol</i>, 2011.</li>
+      <li>WHATWG — <i>HTML Living Standard</i>, mục “Server-sent events”. <a href="https://html.spec.whatwg.org/multipage/server-sent-events.html">html.spec.whatwg.org</a></li>
+      <li>Vite Docs — “Building for Production”, mục xử lý lỗi tải (<code>vite:preloadError</code>). <a href="https://vite.dev/guide/build">vite.dev/guide/build</a></li>
+      <li>Nuxt Docs — “Rendering Modes”. <a href="https://nuxt.com/docs/guide/concepts/rendering">nuxt.com/docs/guide/concepts/rendering</a></li>
+      <li>Supabase Docs — “Row Level Security”. <a href="https://supabase.com/docs/guides/database/postgres/row-level-security">supabase.com/docs</a>; Firebase — “Firebase Security Rules”.</li>
+      <li>Andrew S. Tanenbaum, Maarten van Steen — <i>Distributed Systems</i>, chương về kiến trúc (client-server, P2P, multitiered).</li>
+    </ul>
+  </section>
+
+</article>
+<script src="../../assets/js/curriculum.js" defer></script>
+<script src="../../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../../assets/js/app.js" defer></script>
+</body>
+</html>

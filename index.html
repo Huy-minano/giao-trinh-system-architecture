@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Giáo trình Kiến trúc Hệ thống Phần mềm — Tổng quan</title>
+  <script src="assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="assets/css/main.css">
+</head>
+<body data-page="home" data-root="">
+<article id="content" class="doc">
+
+  <section class="hero">
+    <h1>Giáo trình Kiến trúc Hệ thống Phần mềm</h1>
+    <p class="lead">Từ Software Developer → Software Engineer → System Designer → Software Architect / Technical Lead.
+      Trọng tâm là <b>Applied Engineering</b>: hiểu hệ thống, thiết kế giải pháp, lựa chọn kiến trúc, đánh giá rủi ro và đưa ra quyết định kỹ thuật có cơ sở.</p>
+    <div class="actions" data-render="continue"></div>
+    <div class="stat-row" data-render="stats"></div>
+  </section>
+
+  <h2 id="cach-hoc">Cách sử dụng giáo trình</h2>
+  <p>Giáo trình được viết cho một người học cụ thể: đã làm Frontend vững (Vue.js, TypeScript, Pinia), Backend ở mức cơ bản tới trung bình (Node.js, REST API),
+    đã tích hợp AI vào sản phẩm (LLM, AI Agent, Tool Calling, MCP), nhưng chưa có nền tảng kiến trúc bài bản. Vì vậy:</p>
+  <ul>
+    <li><b>Không bỏ qua kiến thức nền.</b> Phần I và II có thể có những chủ đề bạn “đã dùng”. Mục tiêu của chúng là giúp bạn hiểu <em>vì sao</em> mọi thứ hoạt động như vậy, vì mọi quyết định kiến trúc về sau đều dựa trên những hiểu biết này.</li>
+    <li><b>Đi theo thứ tự.</b> Mỗi chương ghi rõ chương tiên quyết. Nếu muốn nhảy cóc, hãy mở trang đề cương của chương đó và học các chương tiên quyết trước.</li>
+    <li><b>Mỗi chương có cùng một cấu trúc 11 phần:</b> Learning Objectives → Overview → Core Concepts → Architecture Visualization → Practical Examples → Advantages and Disadvantages → Trade-off Analysis → Common Mistakes → Knowledge Check → Practical Exercise → Chapter Summary, kèm tài liệu tham khảo.</li>
+  </ul>
+
+  <h3 id="quy-trinh-mot-chuong">Quy trình học một chương (khuyến nghị)</h3>
+  <ol>
+    <li>Đọc <b>câu hỏi trọng tâm</b> và tự trả lời theo hiểu biết hiện tại, ghi ra giấy. Câu trả lời này dùng để so sánh ở cuối chương.</li>
+    <li>Đọc phần lý thuyết. Với mỗi sơ đồ, hãy tự giải thích luồng dữ liệu trước khi đọc phần giải thích bên dưới.</li>
+    <li>Trả lời <b>Knowledge Check</b> mà <em>không</em> mở đáp án. Sau đó mới mở đáp án để đối chiếu và ghi lại những chỗ sai.</li>
+    <li>Làm <b>Practical Exercise</b> trên giấy hoặc bảng vẽ (vẽ sơ đồ, viết quyết định), rồi mới xem lời giải tham khảo. Lời giải chỉ là <em>một</em> phương án hợp lý, không phải đáp án duy nhất.</li>
+    <li>Viết 5–7 câu tóm tắt chương bằng lời của chính bạn (kỹ thuật Feynman), rồi bấm <b>Đánh dấu hoàn thành</b>.</li>
+  </ol>
+  <aside class="callout" data-kind="opinion">
+    <p>Ước lượng mỗi chương cần 3–5 giờ nếu làm đủ bài tập. Với nhịp 6–8 giờ mỗi tuần, toàn bộ chương trình kéo dài khoảng 12–18 tháng.
+      Đây chỉ là ước lượng: chương nặng (đánh dấu “nặng” trong kế hoạch) có thể cần gấp đôi thời gian.
+      Thước đo thật không phải số chương đã đọc, mà là việc bạn <b>tự vẽ được kiến trúc, giải thích được luồng dữ liệu, tìm ra điểm yếu và bảo vệ được quyết định của mình</b>.</p>
+  </aside>
+
+  <h2 id="muc-tieu">Mục tiêu đầu ra</h2>
+  <table>
+    <thead><tr><th style="width:26%">Năng lực</th><th>Sau chương trình, bạn làm được</th><th style="width:16%">Phần chính</th></tr></thead>
+    <tbody>
+      <tr><td><b>System Thinking</b></td><td>Nhìn ứng dụng như một hệ thống gồm nhiều thành phần phụ thuộc nhau; phân tích Input, Process, Output, State, Data Flow; nhận ra điểm nghẽn và điểm lỗi đơn lẻ; đánh giá tác động dây chuyền; phân biệt vấn đề ở cấp Code, Component, Application và System.</td><td>I, IV</td></tr>
+      <tr><td><b>Software Architecture</b></td><td>Phân biệt và lựa chọn Layered, Modular Monolith, Clean, Hexagonal, Microservices, Event-Driven; chia module theo trách nhiệm; vận dụng Loose Coupling, High Cohesion, Separation of Concerns và kiểm soát hướng phụ thuộc.</td><td>III</td></tr>
+      <tr><td><b>Backend &amp; Database Architecture</b></td><td>Hiểu HTTP, TCP/IP, DNS, TLS, Request Lifecycle; thiết kế schema, index, transaction; chọn isolation level; dùng cache, queue và background processing đúng chỗ.</td><td>I, II</td></tr>
+      <tr><td><b>Distributed Systems</b></td><td>Hiểu lỗi mạng và lỗi cục bộ, CAP, các mô hình nhất quán, replication, partitioning; thiết kế với idempotency, retry, timeout, circuit breaker, outbox và saga.</td><td>V</td></tr>
+      <tr><td><b>System Design</b></td><td>Phân tích yêu cầu, định lượng NFR, ước lượng tải, thiết kế API / database / cache / queue / hạ tầng, vẽ sơ đồ kiến trúc và sequence diagram, giải thích lý do của từng thành phần.</td><td>IV, VI</td></tr>
+      <tr><td><b>Technical Decision Making</b></td><td>So sánh nhiều phương án, phân tích trade-off, rủi ro và tác động; nhận diện nợ kỹ thuật; viết ADR; review và phản biện thiết kế, kể cả thiết kế do AI đề xuất.</td><td>VII</td></tr>
+      <tr><td><b>AI System Architecture</b></td><td>Đặt LLM đúng vị trí trong hệ thống; thiết kế context, tool, RAG, agent, MCP, model gateway; đánh giá, bảo vệ, quan sát và tối ưu chi phí/độ trễ; biết khi nào dùng LLM và khi nào dùng logic truyền thống, khi nào cần agent và khi nào chỉ cần workflow.</td><td>VIII</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="cau-truc">Cấu trúc 8 phần</h2>
+  <p>Mỗi phần là tiền đề của phần sau. Bấm vào một phần để xem chương đầu tiên. Danh sách chương đầy đủ nằm ở sidebar bên trái.</p>
+  <div class="part-grid" data-render="parts"></div>
+
+  <h2 id="case-study">Case study xuyên suốt: Enterprise AI Platform (EAP)</h2>
+  <p>EAP là một nền tảng SaaS giả lập phục vụ nhiều doanh nghiệp (tenant). Mỗi tenant có kho tri thức riêng, chatbot hỏi đáp trên tài liệu nội bộ
+    và AI Agent có thể thao tác với hệ thống của doanh nghiệp. Hệ thống gồm 13 khối chức năng: User Management, Authentication &amp; Authorization,
+    Organization &amp; Tenant Management, Knowledge Base, Document Management, AI Chatbot, RAG System, AI Agent, Tool Integration, Notification,
+    Analytics, Admin Dashboard, Logging &amp; Monitoring.</p>
+  <figure class="diagram">
+    <pre class="mermaid">
+flowchart LR
+  U["Nhân viên của tenant<br/>(hỏi đáp, tra cứu)"]
+  A["Admin của tenant<br/>(quản lý tài liệu, quyền, gói)"]
+  O["Đội vận hành nền tảng"]
+  EAP(["Enterprise AI Platform"])
+  IDP["IdP doanh nghiệp<br/>(SSO)"]
+  LLM["Nhà cung cấp LLM<br/>&amp; Embedding"]
+  NOTI["Email / Chat<br/>notification"]
+  EXT["Hệ thống của tenant<br/>(HR, ticket, kho tài liệu)"]
+  U -- "Đặt câu hỏi, upload tài liệu" --> EAP
+  A -- "Cấu hình tenant, phân quyền" --> EAP
+  O -- "Giám sát, vận hành" --> EAP
+  EAP -- "Xác thực người dùng" --> IDP
+  EAP -- "Sinh câu trả lời, embedding" --> LLM
+  EAP -- "Gửi thông báo" --> NOTI
+  EAP -- "Tool / MCP: tra cứu, tạo ticket" --> EXT
+    </pre>
+    <figcaption>Sơ đồ ngữ cảnh (System Context) của EAP: hệ thống là một hộp đen. Bên trái là người dùng, bên phải là các hệ thống bên ngoài mà EAP phụ thuộc.
+      Mỗi mũi tên là một phụ thuộc. Ví dụ, khi nhà cung cấp LLM gặp sự cố, chức năng chính của EAP bị ảnh hưởng. Phần IV, V và VIII sẽ lần lượt xử lý rủi ro này.</figcaption>
+  </figure>
+  <p>Qua từng phần, kiến trúc của EAP được mở rộng và cải thiện dần. Mỗi mốc là phản ứng có lý do trước một yêu cầu hoặc vấn đề mới, không phải một bản thiết kế “đúng” có sẵn:</p>
+  <div data-render="evolution"></div>
+  <aside class="callout" data-kind="context">
+    <p>Ngoài EAP, các chương dùng thêm ví dụ từ <b>E-commerce</b>, <b>SaaS</b>, <b>Authentication / Notification System</b> và <b>Floor Map / Navigation / Kiosk</b>,
+      để bạn thấy cùng một nguyên lý thể hiện khác nhau ở những loại hệ thống khác nhau.</p>
+  </aside>
+
+  <h2 id="quan-he-kien-thuc">Mối quan hệ kiến thức</h2>
+  <h3 id="quan-he-giua-cac-phan">Quan hệ giữa các phần</h3>
+  <figure class="diagram">
+    <pre class="mermaid">
+flowchart TD
+  P1["I · Software Engineering Foundation"]
+  P2["II · Database &amp; Data Architecture"]
+  P3["III · Software Architecture Fundamentals"]
+  P4["IV · System Design"]
+  P5["V · Distributed Systems"]
+  P6["VI · System Quality &amp; Production"]
+  P7["VII · Architecture Decision Making"]
+  P8["VIII · AI System Architecture"]
+  P1 -- "request lifecycle, process, concurrency" --> P2
+  P1 --> P3
+  P2 -- "schema, ownership dữ liệu" --> P3
+  P3 -- "module, kiểu kiến trúc" --> P4
+  P2 -- "index, cache, replication" --> P4
+  P4 -- "queue, scale" --> P5
+  P2 -- "transaction → consistency" --> P5
+  P3 -- "microservices, events" --> P5
+  P4 --> P6
+  P5 -- "failure, tracing" --> P6
+  P1 -- "TLS, auth cơ bản" --> P6
+  P6 -- "quality attributes" --> P7
+  P3 -- "drivers, trade-off" --> P7
+  P7 -- "ra quyết định" --> P8
+  P2 -- "index, vector" --> P8
+  P5 -- "retry, circuit breaker" --> P8
+  P6 -- "security, observability, cost" --> P8
+    </pre>
+    <figcaption>Mũi tên A → B nghĩa là kiến thức của A được dùng trực tiếp trong B. Phần VIII nhận đầu vào từ gần như mọi phần trước. Đó là lý do phần AI được đặt cuối cùng:
+      một hệ thống AI tốt trước hết phải là một hệ thống phần mềm tốt.</figcaption>
+  </figure>
+
+  <h3 id="mach-kien-thuc">Các mạch kiến thức xuyên phần</h3>
+  <p>Một số khái niệm được xây dựng dần qua nhiều chương ở nhiều phần khác nhau. Khi học một chương nằm trong mạch, hãy xem lại các chương trước đó trong cùng mạch.
+    Trang đề cương của mỗi chương cũng có sơ đồ tiên quyết và các chương phụ thuộc riêng.</p>
+  <div data-render="threads"></div>
+
+  <h3 id="chong-trung-lap">Các chủ đề xuất hiện nhiều lần — và vì sao không trùng lặp</h3>
+  <p>Một số chủ đề có mặt ở nhiều phần. Mỗi lần xuất hiện, chủ đề được nhìn từ một góc khác, và đề cương của từng chương ghi rõ ranh giới phạm vi:</p>
+  <table>
+    <thead><tr><th style="width:22%">Chủ đề</th><th>Các chương và góc nhìn riêng</th></tr></thead>
+    <tbody>
+      <tr><td>FR / NFR</td><td><b>3.4</b> khái niệm và quality attribute scenario · <b>4.3</b> định lượng thành con số thiết kế · <b>6.1</b> đo lường và bảo vệ liên tục bằng fitness function</td></tr>
+      <tr><td>Scalability</td><td><b>4.5–4.6</b> định nghĩa, stateless, scale ngang/dọc · <b>6.3</b> giới hạn scale (Amdahl, USL), autoscaling, capacity planning</td></tr>
+      <tr><td>Replication / Sharding</td><td><b>4.9–4.10</b> khi nào dùng, ở mức thiết kế hệ thống · <b>5.8–5.10</b> cơ chế, bất thường, consensus, resharding</td></tr>
+      <tr><td>Messaging</td><td><b>3.16</b> kiểu kiến trúc · <b>4.12–4.14</b> chọn queue/stream, job nền, sync vs async · <b>5.11–5.13</b> delivery semantics, pub/sub, outbox, schema evolution</td></tr>
+      <tr><td>Availability / Reliability</td><td><b>4.17–4.19</b> HA, fault tolerance, quy trình SRE · <b>6.4–6.5</b> SLO, error budget, MTTR, lỗi âm thầm · <b>8.23</b> áp dụng cho hệ AI</td></tr>
+      <tr><td>Performance</td><td><b>4.20</b> kỹ thuật tối ưu · <b>6.2</b> đo lường đúng (percentile, coordinated omission, load test)</td></tr>
+      <tr><td>Observability</td><td><b>5.19</b> vì sao khó trong hệ phân tán · <b>6.11–6.14</b> log, metric, trace, observability · <b>8.21</b> đặc thù của AI</td></tr>
+      <tr><td>Technical Debt</td><td><b>6.20</b> bản chất và sự xuống cấp · <b>7.6</b> quy trình quản lý và trả nợ</td></tr>
+      <tr><td>Auth</td><td><b>1.8</b> vị trí trong request lifecycle · <b>6.9</b> JWT, OAuth 2.0, OIDC, RBAC/ABAC, đa tenant</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="danh-gia">Hệ thống đánh giá</h2>
+  <table>
+    <thead><tr><th style="width:22%">Cấp độ</th><th>Bạn chứng minh được</th></tr></thead>
+    <tbody>
+      <tr><td><b>Level 1 — Understand</b></td><td>Giải thích khái niệm, nguyên lý hoạt động; phân biệt các thuật ngữ dễ nhầm.</td></tr>
+      <tr><td><b>Level 2 — Analyze</b></td><td>Phân tích một kiến trúc có sẵn: thành phần, quan hệ, vấn đề và rủi ro.</td></tr>
+      <tr><td><b>Level 3 — Design</b></td><td>Tự thiết kế kiến trúc, đưa ra nhiều phương án và giải thích lý do lựa chọn.</td></tr>
+      <tr><td><b>Level 4 — Evaluate</b></td><td>Phản biện một thiết kế, phân tích trade-off, đánh giá khả năng mở rộng, bảo trì, vận hành và ra quyết định có cơ sở.</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><b>Mỗi chương:</b> Knowledge Check gồm 5 loại câu hỏi (khái niệm, phân biệt, nguyên lý, tình huống, đánh giá phương án) và một Practical Exercise có tiêu chí đánh giá cùng lời giải tham khảo.</li>
+    <li><b>Cuối mỗi phần:</b> một bài kiểm tra tổng hợp trải đủ 4 cấp độ, có thang điểm và hướng dẫn tự chấm.</li>
+    <li><b>Cuối chương trình:</b> đồ án tốt nghiệp thiết kế kiến trúc tổng thể cho Enterprise AI Platform với 14 sản phẩm phải nộp, rubric chấm điểm và đáp án tham khảo.</li>
+  </ul>
+
+  <h2 id="quy-uoc">Quy ước đọc tài liệu</h2>
+  <p>Giáo trình phân biệt rõ <em>loại</em> của từng phát biểu, vì “một quy tắc” trong kiến trúc có thể là định nghĩa, nguyên lý, kinh nghiệm hoặc chỉ đúng trong một bối cảnh nhất định:</p>
+  <aside class="callout" data-kind="foundation"><p>Định nghĩa, sự thật kỹ thuật, cơ chế được đặc tả (ví dụ: TCP đảm bảo thứ tự byte trong một kết nối). Đúng bất kể bối cảnh.</p></aside>
+  <aside class="callout" data-kind="principle"><p>Nguyên lý có lý do tồn tại và có ngoại lệ (ví dụ: phụ thuộc nên hướng về phía ổn định hơn). Luôn đi kèm “vì sao” và “khi nào không áp dụng”.</p></aside>
+  <aside class="callout" data-kind="practice"><p>Cách làm được cộng đồng thừa nhận rộng rãi, thường có nguồn tham khảo (ví dụ: dùng exponential backoff có jitter khi retry).</p></aside>
+  <aside class="callout" data-kind="opinion"><p>Kinh nghiệm hoặc quan điểm của người biên soạn. Có thể có người làm khác và vẫn hợp lý.</p></aside>
+  <aside class="callout" data-kind="context"><p>Kết luận phụ thuộc vào bối cảnh: quy mô, đội ngũ, ngân sách, ràng buộc pháp lý… Phải xem điều kiện trước khi áp dụng.</p></aside>
+  <aside class="callout" data-kind="misconception"><p>Một hiểu nhầm phổ biến, kèm giải thích vì sao sai và hệ quả.</p></aside>
+  <p>Thuật ngữ khi xuất hiện lần đầu được viết theo dạng <b>tiếng Việt (English)</b> kèm giải thích. Các lần sau có thể dùng tiếng Anh. Toàn bộ thuật ngữ được tổng hợp tự động ở trang
+    <a href="glossary.html">Bảng thuật ngữ</a>.</p>
+
+  <h2 id="ke-hoach">Kế hoạch biên soạn</h2>
+  <p>Giáo trình được biên soạn theo 3 giai đoạn:</p>
+  <ol>
+    <li><b>Giai đoạn 1 — Thiết kế cấu trúc (đã xong):</b> cây thư mục, khung HTML và các tính năng tương tác, đề cương chi tiết của 149 chương, quan hệ kiến thức, kế hoạch biên soạn, quy ước biên soạn.</li>
+    <li><b>Giai đoạn 2 — Biên soạn nội dung:</b> mỗi đợt 2–3 chương (chương nặng tính 1,5), theo thứ tự bên dưới. Sau mỗi đợt có kiểm tra chất lượng tự động (<code>tools/check.mjs</code>) và tự review theo checklist trong <code>docs/STYLE-GUIDE.md</code> trước khi sang đợt tiếp theo.</li>
+    <li><b>Giai đoạn 3 — Tích hợp và nghiệm thu:</b> rà soát liên kết giữa các chương, bảng thuật ngữ, Mermaid, LocalStorage, bài kiểm tra và đồ án; kiểm thử trên nhiều trình duyệt và kích thước màn hình.</li>
+  </ol>
+  <div data-render="plan"></div>
+
+</article>
+
+<script src="assets/js/curriculum.js" defer></script>
+<script src="assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="assets/js/app.js" defer></script>
+</body>
+</html>
