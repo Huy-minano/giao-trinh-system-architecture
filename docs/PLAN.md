@@ -62,7 +62,7 @@ Bảng sinh tự động từ `curriculum.js` bằng `node tools/check.mjs --wri
 | 4 | Phần I | 1.8 Backend Fundamentals<br>1.9 Operating System và Process | ✅ |
 | 5 | Phần I | 1.10 Runtime, Memory và Concurrency *(nặng)*<br>1.11 Linux, Docker và cơ bản về Deployment | ✅ |
 | 6 | Phần I | 1.12 Các môi trường Development, Staging và Production | ✅ |
-| 7 | Phần I | Bài kiểm tra tổng hợp Phần I | ⬜ |
+| 7 | Phần I | Bài kiểm tra tổng hợp Phần I | ✅ |
 | 8 | Phần II | 2.1 Database Fundamentals<br>2.2 Relational Database<br>2.3 Database Schema và Entity Relationship Diagram | ⬜ |
 | 9 | Phần II | 2.4 Database Normalization<br>2.5 SQL Fundamentals<br>2.6 Primary Key, Foreign Key và Constraints | ⬜ |
 | 10 | Phần II | 2.7 Indexing và Query Optimization *(nặng)*<br>2.8 Transaction và ACID | ⬜ |

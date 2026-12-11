@@ -764,6 +764,8 @@
     p8: "Thiết kế Knowledge Assistant + Agent có MCP, model gateway, eval và guardrails; quyết định workflow vs agent; phân tích chi phí, độ trễ và độ tin cậy."
   };
 
+  var assessmentsWritten = { p1: true };
+
   parts.forEach(function (p) {
     p.assessment = {
       id: "A" + p.no,
@@ -772,7 +774,7 @@
       k: [assessmentFocus[p.id], "Cấu trúc: Level 1 Understand (giải thích, phân biệt) · Level 2 Analyze (phân tích kiến trúc có sẵn) · Level 3 Design (tự thiết kế, nêu phương án) · Level 4 Evaluate (phản biện, phân tích trade-off, ra quyết định có cơ sở)", "Có đáp án tham khảo, thang điểm theo từng câu và hướng dẫn tự chấm"],
       pre: [p.chapters[p.chapters.length - 1].id],
       file: "assessments/p" + p.no + ".html",
-      s: "planned"
+      s: assessmentsWritten[p.id] ? "written" : "planned"
     };
   });
 

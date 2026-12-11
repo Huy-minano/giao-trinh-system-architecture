@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bài kiểm tra tổng hợp Phần I — System Architecture</title>
+  <script src="../assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="../assets/css/main.css">
+</head>
+<body data-page="assessment" data-root="../" data-id="A1">
+<article id="content" class="doc">
+
+  <h1>Bài kiểm tra tổng hợp Phần I · Software Engineering Foundation</h1>
+  <p class="doc-meta">Phạm vi: Chương 1.1–1.12 · Thời gian gợi ý: 4–5 giờ, có thể chia làm hai buổi · Tổng điểm: 100</p>
+
+  <section id="huong-dan">
+    <h2>Hướng dẫn</h2>
+    <p class="lead">Bài kiểm tra này không đo bạn nhớ được bao nhiêu, mà đo bạn đang ở cấp độ nào: giải thích được, phân tích được, thiết kế được, hay phản biện được. Điểm số chỉ là phương tiện để xác định cấp độ đó và biết cần ôn lại chương nào.</p>
+
+    <h3>Cấu trúc</h3>
+    <table>
+      <thead><tr><th style="width:22%">Cấp độ</th><th>Nội dung</th><th style="width:10%">Điểm</th><th style="width:14%">Thời gian gợi ý</th></tr></thead>
+      <tbody>
+        <tr><td><b>Level 1 — Understand</b></td><td>Câu 1–8: giải thích khái niệm, phân biệt các thuật ngữ dễ nhầm</td><td>20</td><td>40 phút</td></tr>
+        <tr><td><b>Level 2 — Analyze</b></td><td>Câu 9–11: truy vết một request, chẩn đoán ba sự cố, phân tích một kiến trúc có sẵn</td><td>30</td><td>80 phút</td></tr>
+        <tr><td><b>Level 3 — Design</b></td><td>Câu 12: thiết kế dịch vụ OCR cho EAP, từ API tới đóng gói và môi trường</td><td>30</td><td>90 phút</td></tr>
+        <tr><td><b>Level 4 — Evaluate</b></td><td>Câu 13: phản biện một đề xuất kiến trúc do trợ lý AI tạo ra</td><td>20</td><td>50 phút</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Cách làm bài</h3>
+    <ul>
+      <li><b>Viết ra câu trả lời đầy đủ</b> trên giấy hoặc trong một file riêng, trước khi mở đáp án. Câu trả lời “trong đầu” luôn có vẻ đúng hơn thực tế.</li>
+      <li><b>Level 1 và 2: làm mà không mở giáo trình.</b> Mục tiêu là kiểm tra hiểu biết đã thành của bạn chưa.</li>
+      <li><b>Level 3 và 4: được mở giáo trình và tài liệu chính thức,</b> như khi làm việc thật. Nhưng không mở đáp án của bài này.</li>
+      <li><b>Mở đáp án theo từng cấp độ,</b> sau khi đã làm xong mọi câu của cấp độ đó.</li>
+      <li>Với các câu mở, đáp án là <em>một</em> lời giải tham khảo. Lời giải khác vẫn được điểm tối đa nếu đáp ứng các tiêu chí trong thang điểm và lập luận đúng.</li>
+    </ul>
+
+    <h3>Cách tự chấm</h3>
+    <p>Mỗi câu có thang điểm liệt kê các tiêu chí và số điểm của từng tiêu chí. Với mỗi tiêu chí:</p>
+    <ul>
+      <li><b>Đủ điểm:</b> câu trả lời nêu đúng ý <em>và</em> có lý do. Ý đúng nhưng không giải thích được vì sao chỉ được một nửa.</li>
+      <li><b>Một nửa:</b> đúng hướng nhưng thiếu một phần quan trọng, hoặc đúng nhưng mơ hồ đến mức không thể làm theo.</li>
+      <li><b>Không điểm:</b> sai, thiếu, hoặc chỉ nêu tên khái niệm mà không gắn với tình huống.</li>
+    </ul>
+    <p>Khi phân vân, hãy chấm chặt. Mục đích là tìm ra lỗ hổng, không phải để có điểm đẹp.</p>
+
+    <h3>Ngưỡng đạt từng cấp độ</h3>
+    <table>
+      <thead><tr><th style="width:22%">Cấp độ</th><th style="width:20%">Ngưỡng</th><th>Ý nghĩa khi đạt</th></tr></thead>
+      <tbody>
+        <tr><td>Level 1</td><td>≥ 14/20</td><td>Bạn có vốn khái niệm vững để đọc tài liệu kỹ thuật và trao đổi với đồng nghiệp mà không hiểu sai thuật ngữ.</td></tr>
+        <tr><td>Level 2</td><td>≥ 20/30, và đạt Level 1</td><td>Bạn đọc được một hệ thống có sẵn, lần ra nguyên nhân sự cố từ bằng chứng, và nhìn thấy rủi ro trước khi nó xảy ra.</td></tr>
+        <tr><td>Level 3</td><td>≥ 20/30, và đạt Level 2</td><td>Bạn tự thiết kế được một thành phần mới, có phương án thay thế, có số liệu và lý do.</td></tr>
+        <tr><td>Level 4</td><td>≥ 13/20, và đạt Level 3</td><td>Bạn phản biện được một đề xuất có vẻ hợp lý, tách được đâu là sai, đâu là phụ thuộc bối cảnh, và ra quyết định có cơ sở.</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="note">
+      <p>Phần II (Database) dùng trực tiếp kiến thức của Level 1 và Level 2: connection pool, transaction, race condition, migration, môi trường. Nếu chưa đạt Level 2, nên ôn lại theo bảng ở mục “Ôn tập theo kết quả” trước khi sang Phần II. Level 3 và 4 sẽ tiếp tục được rèn ở mọi phần sau, nên chưa đạt ở lần này là bình thường.</p>
+    </aside>
+
+    <h3>Hệ thống được dùng trong bài</h3>
+    <p>Trừ khi câu hỏi nói khác, “EAP” là trạng thái sau Chương 1.12:</p>
+    <ul>
+      <li>Một máy chủ 2 vCPU, 4 GB RAM, tên miền <code>app.eap.example</code>.</li>
+      <li>Docker Compose với ba service:
+        <ul>
+          <li><code>web</code>: Nginx, kết thúc TLS, phục vụ SPA, chuyển <code>/api/</code>.</li>
+          <li><code>api</code>: Node.js, Express 5, nghe <code>0.0.0.0:3000</code> trong mạng của Compose, <code>TRUST_PROXY=1</code>.</li>
+          <li><code>postgres</code>: PostgreSQL 17, không publish port.</li>
+        </ul>
+      </li>
+      <li>Session lưu trong PostgreSQL.</li>
+      <li>Chat trả lời bằng SSE qua <code>POST /api/v1/conversations/{id}/messages</code>.</li>
+      <li>Xử lý PDF trong worker thread qua Piscina.</li>
+      <li>Có staging tách biệt.</li>
+    </ul>
+    <figure class="diagram">
+      <pre class="mermaid">
+flowchart TB
+  B["Trình duyệt<br/>Vue SPA"]
+  D["DNS<br/>app.eap.example"]
+  W["web · Nginx<br/>TLS · file tĩnh · proxy /api/"]
+  A["api · Node.js Express 5<br/>session · zod · pool 10<br/>Piscina worker cho PDF"]
+  P["postgres 17<br/>dữ liệu, session, vector"]
+  L["Nhà cung cấp LLM<br/>project riêng theo môi trường"]
+  M["Dịch vụ email<br/>qua email_outbox"]
+  F["volume eap-files<br/>file tài liệu gốc"]
+  B -->|"1. phân giải tên"| D
+  B -->|"2. HTTPS, HTTP/2"| W
+  W -->|"3. HTTP/1.1 tới api:3000"| A
+  A --> P
+  A --> L
+  A --> M
+  A --- F
+  classDef entry fill:#fff3d6,stroke:#d9480f,color:#1d2026
+  class W entry
+      </pre>
+      <figcaption>EAP sau Phần I. Chỉ service web có cửa ra Internet. Các câu hỏi Level 2 và Level 3 đều xuất phát từ sơ đồ này.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ─────────────────────────────── LEVEL 1 ─────────────────────────────── -->
+  <section id="level-1">
+    <h2>Level 1 — Understand (20 điểm)</h2>
+    <p>Mỗi câu 2,5 điểm. Trả lời ngắn gọn, mỗi câu khoảng 5–10 dòng, nhưng phải có lý do.</p>
+    <ol class="quiz">
+      <li data-type="concept"><span class="q-type">Câu 1</span> Process và thread khác nhau thế nào về bộ nhớ và chi phí chuyển đổi? API của EAP chạy <em>một</em> process Node.js với một thread chạy JavaScript, vậy vì sao nó vẫn phục vụ được hàng chục luồng chat cùng lúc? Điều gì làm cơ chế đó sụp đổ? <i>(1.9, 1.10)</i></li>
+      <li data-type="distinguish"><span class="q-type">Câu 2</span> Phân biệt concurrency và parallelism. Trong EAP, nêu một chỗ chỉ có concurrency và một chỗ có parallelism thật. <i>(1.10)</i></li>
+      <li data-type="distinguish"><span class="q-type">Câu 3</span> API v1 của EAP trả mã nào, và vì sao, trong từng trường hợp: (a) cookie session đã hết hạn; (b) người dùng tenant A mở <code>/api/v1/documents/d_…</code> thuộc tenant B; (c) gửi lại tin nhắn với cùng <code>Idempotency-Key</code> trong khi lần đầu còn đang xử lý; (d) <code>PATCH</code> tài liệu với <code>If-Match</code> chứa ETag cũ; (e) vượt giới hạn tốc độ gửi câu hỏi. <i>(1.4, 1.7, 1.8)</i></li>
+      <li data-type="principle"><span class="q-type">Câu 4</span> Ở EAP v0.1 cài tay (Chương 1.5), Node.js nghe <code>127.0.0.1:3000</code>. Sau khi container hóa (Chương 1.11), nó phải nghe <code>0.0.0.0:3000</code>. Giải thích vì sao lựa chọn đúng thay đổi, và vì sao thay đổi đó không làm API lộ ra Internet. <i>(1.5, 1.11)</i></li>
+      <li data-type="distinguish"><span class="q-type">Câu 5</span> Khi chạy <code>docker compose up -d</code> với <code>EAP_VERSION</code> mới, cái gì được thay, cái gì được giữ: image, container, layer ghi được của container cũ, volume <code>pg-data</code>, file <code>/etc/eap/api.env</code>? Vì sao deploy bằng digest chắc chắn hơn bằng tag? <i>(1.11, 1.12)</i></li>
+      <li data-type="distinguish"><span class="q-type">Câu 6</span> Xếp mỗi mục vào một trong bốn loại (build artifact, cấu hình, secret, feature flag), và giải thích: (a) image <code>eap/api:3f9c2e1</code>; (b) <code>MAX_UPLOAD_MB=50</code>; (c) <code>SESSION_SECRET</code>; (d) bật trích dẫn kiểu mới cho 3 tenant; (e) <code>APP_ENV=staging</code>. <i>(1.3, 1.12)</i></li>
+      <li data-type="concept"><span class="q-type">Câu 7</span> TCP keepalive, HTTP keep-alive và dòng <code>: ping</code> mỗi 15 giây trong stream SSE của EAP: mỗi thứ giải quyết vấn đề gì, ở tầng nào? <i>(1.5, 1.6)</i></li>
+      <li data-type="concept"><span class="q-type">Câu 8</span> SIGTERM và SIGKILL khác nhau thế nào? Mã thoát 143 và 137 cho biết điều gì? Liệt kê theo thứ tự các bước tắt có trật tự của API EAP khi nhận SIGTERM. <i>(1.9, 1.11)</i></li>
+    </ol>
+
+    <div class="answers">
+      <h3>Đáp án và thang điểm Level 1</h3>
+      <details class="answer"><summary>Câu 1 (2,5 điểm)</summary><div>
+        <p><b>Process và thread.</b> Mỗi process có không gian địa chỉ ảo riêng. Các thread trong một process dùng chung bộ nhớ, mỗi thread có stack riêng. Chuyển giữa hai thread của cùng process rẻ hơn chuyển giữa hai process, vì không phải đổi không gian địa chỉ. Đổi lại, các thread dùng chung bộ nhớ nên có thể tranh chấp dữ liệu.</p>
+        <p><b>Vì sao một thread phục vụ được nhiều luồng chat.</b> Phần lớn thời gian của một luồng chat là <em>chờ</em>: chờ database, chờ LLM sinh token, chờ mạng. Node.js giao các thao tác I/O đó cho kernel (epoll) và thread pool của libuv, rồi chạy tiếp việc khác. Khi dữ liệu về, event loop chạy callback tương ứng. Một thread vì vậy phục vụ được nhiều luồng chat xen kẽ nhau.</p>
+        <p><b>Điều làm nó sụp đổ:</b> bất kỳ việc nặng về CPU hay I/O đồng bộ nào chạy trên thread chính, như phân tích PDF, <code>JSON.stringify</code> một mảng khổng lồ, regex thoái hóa hay <code>readFileSync</code>. Trong thời gian đó event loop bị chặn, nên <em>mọi</em> luồng chat đều đứng.</p>
+        <p><b>Thang điểm:</b></p>
+        <ul>
+          <li>Phân biệt bộ nhớ và chi phí chuyển đổi: 0,5 điểm.</li>
+          <li>Cơ chế I/O không chặn và event loop, có nhắc tới việc “chờ”: 1 điểm.</li>
+          <li>Điều kiện sụp đổ kèm ví dụ cụ thể: 1 điểm.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 2 (2,5 điểm)</summary><div>
+        <p><b>Concurrency</b> là cấu trúc chương trình để <em>xử lý</em> nhiều việc chồng lấn về thời gian. Các việc có thể xen kẽ trên một lõi CPU. <b>Parallelism</b> là <em>thực thi</em> nhiều việc ở cùng một thời điểm, cần nhiều lõi.</p>
+        <ul>
+          <li><b>Chỉ có concurrency:</b> 40 luồng chat SSE trên event loop của một process. Chúng chồng lấn về thời gian nhưng JavaScript của chúng chạy lần lượt trên một thread.</li>
+          <li><b>Parallelism thật:</b> worker Piscina phân tích PDF chạy trên một lõi, trong khi thread chính phục vụ chat trên lõi kia của máy 2 vCPU. Một ví dụ khác cũng đúng: PostgreSQL xử lý truy vấn trong process backend riêng, song song với Node.js.</li>
+        </ul>
+        <p><b>Thang điểm:</b></p>
+        <ul>
+          <li>Định nghĩa đúng hai khái niệm: 1 điểm.</li>
+          <li>Ví dụ concurrency đúng: 0,75 điểm.</li>
+          <li>Ví dụ parallelism đúng, có nhắc tới nhiều lõi: 0,75 điểm.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 3 (2,5 điểm)</summary><div>
+        <ul>
+          <li><b>(a) 401:</b> chưa xác thực được người gọi. SPA chuyển về trang đăng nhập.</li>
+          <li><b>(b) 404, không phải 403.</b> Theo quy tắc ranh giới tin cậy của EAP, tài nguyên ngoài phạm vi tenant được trả như không tồn tại, để không xác nhận cho người khác biết là nó có tồn tại.</li>
+          <li><b>(c) 409:</b> yêu cầu trùng khóa đang được xử lý. Client chờ rồi thử lại. Nếu gửi cùng khóa với body khác thì trả 422.</li>
+          <li><b>(d) 412 Precondition Failed:</b> phiên bản đã thay đổi kể từ lúc client đọc. Client phải đọc lại, gộp thay đổi, rồi gửi lại. Nếu thiếu hẳn <code>If-Match</code> thì trả 428.</li>
+          <li><b>(e) 429,</b> kèm <code>Retry-After</code>.</li>
+        </ul>
+        <p>Mọi lỗi đều theo định dạng RFC 9457 (problem+json), kèm <code>requestId</code>.</p>
+        <p><b>Thang điểm:</b> 0,5 điểm mỗi trường hợp, chỉ tính khi có lý do. Câu (b) trả lời 403 thì 0 điểm, vì đó đúng là điểm mà câu hỏi kiểm tra.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 4 (2,5 điểm)</summary><div>
+        <p><b>Trên máy cài tay</b>, Nginx và Node.js cùng một máy, cùng network namespace. Nghe loopback là đủ để Nginx gọi tới, và chặn được mọi kết nối từ bên ngoài máy. Đó là phòng thủ nhiều lớp.</p>
+        <p><b>Trong container</b>, mỗi container có network namespace riêng, nên <code>127.0.0.1</code> của container API là chính container đó. Nginx ở container khác không với tới được, và kết quả là lỗi 502. Nghe <code>0.0.0.0</code> là nghe trên giao diện mạng của container, trong mạng bridge riêng của Compose project.</p>
+        <p><b>Không lộ ra Internet</b> vì mạng đó chỉ các container cùng project thấy được, và service <code>api</code> không có <code>ports</code>. Chỉ port được publish mới đi ra máy chủ. Nginx vẫn là cửa duy nhất.</p>
+        <p><b>Thang điểm:</b></p>
+        <ul>
+          <li>Network namespace riêng, nên <code>localhost</code> khác nhau: 1 điểm.</li>
+          <li>Hậu quả 502 khi nghe loopback: 0,5 điểm.</li>
+          <li>Vì sao không lộ: không publish, mạng riêng của Compose: 1 điểm.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 5 (2,5 điểm)</summary><div>
+        <ul>
+          <li><b>Được thay:</b> container của các service có image đổi. Compose tạo container mới từ image mới và xóa container cũ. Layer ghi được của container cũ mất theo.</li>
+          <li><b>Được giữ:</b> volume <code>pg-data</code> và các volume khác, vì chúng sống ngoài vòng đời container. File <code>/etc/eap/api.env</code> nằm trên máy chủ và chỉ được đọc lại khi container mới khởi động. Image cũ vẫn nằm trong cache của máy, và chính nhờ vậy mà rollback nhanh.</li>
+        </ul>
+        <p><b>Digest</b> là mã băm nội dung nên luôn trỏ đúng một nội dung. <b>Tag</b> có thể bị gán lại. Deploy bằng digest đảm bảo thứ chạy trên production đúng là thứ đã qua staging.</p>
+        <p><b>Thang điểm:</b></p>
+        <ul>
+          <li>Phân loại đúng cả năm mục: 1,5 điểm. Sai một mục trừ 0,5 điểm. Nói “volume bị tạo lại” thì 0 điểm cho phần này.</li>
+          <li>Digest và tag: 1 điểm.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 6 (2,5 điểm)</summary><div>
+        <ul>
+          <li><b>(a) Build artifact:</b> bất biến, giống nhau ở mọi môi trường.</li>
+          <li><b>(b) Cấu hình:</b> có thể khác giữa các lần triển khai, không bí mật.</li>
+          <li><b>(c) Secret:</b> cấu hình bí mật. Mỗi môi trường sinh một giá trị riêng, không bao giờ nằm trong repository hay image.</li>
+          <li><b>(d) Feature flag loại release:</b> trạng thái phát hành, đổi lúc chạy, sẽ bị xóa.</li>
+          <li><b>(e) Cấu hình,</b> chỉ dùng để gắn nhãn: log, giám sát, thanh tiêu đề. Code không được rẽ nhánh nghiệp vụ theo nó.</li>
+        </ul>
+        <p><b>Thang điểm:</b> 0,5 điểm mỗi mục, có lý do. Mục (e) chỉ ghi “cấu hình” mà không nói rõ là chỉ để gắn nhãn thì được 0,25 điểm.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 7 (2,5 điểm)</summary><div>
+        <ul>
+          <li><b>TCP keepalive</b> (tầng giao vận, do kernel làm): gửi gói thăm dò trên kết nối im lặng lâu để phát hiện đầu kia đã chết. Mặc định của Linux là sau 2 giờ im lặng, nên không giúp gì cho vấn đề timeout của proxy.</li>
+          <li><b>HTTP keep-alive</b> (tầng ứng dụng, HTTP/1.1): giữ kết nối TCP mở để dùng lại cho các request sau, tránh tốn thêm RTT cho bắt tay TCP và TLS.</li>
+          <li><b><code>: ping</code> của SSE</b> (dữ liệu của ứng dụng): một dòng chú thích mà client bỏ qua. Nó đảm bảo luôn có byte đi qua trong lúc LLM im lặng, để proxy hay load balancer có idle timeout không cắt stream, và để phát hiện sớm client đã ngắt.</li>
+        </ul>
+        <p><b>Thang điểm:</b> khoảng 0,8 điểm mỗi mục, có nêu đúng tầng và đúng mục đích. Nhầm TCP keepalive với HTTP keep-alive thì mất điểm cả hai mục đó.</p>
+      </div></details>
+      <details class="answer"><summary>Câu 8 (2,5 điểm)</summary><div>
+        <p><b>Hai tín hiệu.</b> SIGTERM là yêu cầu dừng: process bắt được và tự dọn dẹp. SIGKILL do kernel thực thi ngay, không bắt được, không dọn dẹp gì. Mã thoát 128 + số tín hiệu: 143 = 128 + 15 là bị SIGTERM dừng mà không tự xử lý; 137 = 128 + 9 là bị SIGKILL, do hết thời gian chờ hoặc do OOM killer.</p>
+        <p><b>Các bước tắt của API EAP:</b></p>
+        <ol>
+          <li>Đặt cờ <code>shuttingDown</code>; <code>/health</code> trả 503.</li>
+          <li><code>server.close()</code> ngừng nhận kết nối mới; <code>closeIdleConnections()</code>.</li>
+          <li>Gửi sự kiện <code>server_restarting</code> cho các stream SSE và kết thúc chúng trong khoảng 20 giây.</li>
+          <li>Chờ request đang chạy xong.</li>
+          <li><code>pool.end()</code>.</li>
+          <li>Thoát mã 0, trước hạn chót 25 giây.</li>
+        </ol>
+        <p><code>stop_grace_period: 30s</code> lớn hơn hạn chót đó.</p>
+        <p><b>Thang điểm:</b></p>
+        <ul>
+          <li>Phân biệt hai tín hiệu: 0,75 điểm.</li>
+          <li>Hai mã thoát: 0,75 điểm.</li>
+          <li>Các bước tắt đúng thứ tự, có hạn chót: 1 điểm.</li>
+        </ul>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────── LEVEL 2 ─────────────────────────────── -->
+  <section id="level-2">
+    <h2>Level 2 — Analyze (30 điểm)</h2>
+
+    <h3>Câu 9 — Truy vết một câu hỏi từ trình duyệt tới database và ngược lại (12 điểm)</h3>
+    <p>Một người dùng ở Hà Nội đã đăng nhập EAP từ sáng. Họ để tab trình duyệt mở, đi họp 2 giờ, quay lại, gõ một câu hỏi vào hội thoại đang có rồi bấm gửi. Câu trả lời hiện dần từng chữ, cuối cùng có hai trích dẫn tới tài liệu nội bộ.</p>
+    <p><b>(a) 8 điểm.</b> Liệt kê theo thứ tự mọi bước, từ lúc bấm gửi tới khi token cuối cùng hiện ra và tin nhắn đã được lưu. Với mỗi bước, ghi:</p>
+    <ul>
+      <li>Thành phần thực hiện.</li>
+      <li>Giao thức hoặc cơ chế.</li>
+      <li>Một cách bước đó có thể hỏng, và người dùng hoặc log sẽ thấy gì (mã trạng thái, thông báo, triệu chứng).</li>
+    </ul>
+    <p>Chú ý những gì khác đi do người dùng vừa rời tab 2 giờ.</p>
+    <p><b>(b) 4 điểm.</b> Người dùng phàn nàn “lúc nào cũng phải chờ rất lâu mới thấy chữ đầu tiên”. Bạn đo từ máy của họ, trong mạng văn phòng của công ty khách hàng. Máy chủ EAP đặt ở Singapore. Từ các mạng khác ở Hà Nội, RTT bình thường khoảng 40 ms.</p>
+    <pre><code>$ curl -N -o /dev/null -s -b "sid=…" -H "Accept: text/event-stream" -H "Content-Type: application/json" \
+    -d '{"content":"Quy trình xin nghỉ phép?"}' \
+    -w "dns=%{time_namelookup} tcp=%{time_connect} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total}\n" \
+    https://app.eap.example/api/v1/conversations/c_8Kq2/messages
+dns=0.004 tcp=0.152 tls=0.461 ttfb=2.310 total=9.874</code></pre>
+    <p>Tính thời gian của từng pha. Pha nào bất thường so với kỳ vọng? Đưa ra các giả thuyết, và với mỗi giả thuyết, nêu cách kiểm chứng. Biết rằng EAP gửi sự kiện <code>status</code> ngay sau khi kiểm tra xong request, trước khi gọi LLM.</p>
+
+    <h3>Câu 10 — Chẩn đoán ba sự cố (10 điểm)</h3>
+    <p>Với mỗi sự cố, hãy nêu bốn điều:</p>
+    <ol>
+      <li>Nguyên nhân gốc.</li>
+      <li>Bằng chứng nào trong dữ liệu đã cho là quyết định, và bằng chứng nào gây nhiễu.</li>
+      <li>Một bước kiểm chứng trước khi sửa.</li>
+      <li>Cách sửa tận gốc, kèm cách đảm bảo nó không lặp lại.</li>
+    </ol>
+    <p><b>Sự cố A (3 điểm).</b> Máy chủ ở khu vực thứ hai được dựng theo Chương 1.11. Sau mỗi lần deploy phiên bản API mới, người dùng ở khu vực này gặp lỗi 502 trong vài phút. Máy chủ ở khu vực thứ nhất không bị.</p>
+    <pre><code># Log lỗi của Nginx trên máy khu vực thứ hai
+2026/12/03 14:02:21 [error] 29#29: *8812 connect() failed (113: No route to host) while connecting to upstream,
+  client: 203.0.113.77, server: app.eap.example, request: "GET /api/v1/conversations HTTP/2.0",
+  upstream: "http://172.18.0.5:3000/api/v1/conversations"
+
+$ docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' eap-api-1
+172.18.0.7
+$ docker inspect -f '{{.State.Health.Status}}' eap-api-1
+healthy
+$ docker compose exec web nginx -T 2&gt;/dev/null | grep -c resolver
+0</code></pre>
+    <p><b>Sự cố B (4 điểm).</b> Từ thứ Hai, người dùng phản ánh câu trả lời thỉnh thoảng “đứng hình” 5–8 giây giữa chừng, rồi chạy tiếp. Dữ liệu thu được:</p>
+    <pre><code># runtime-metrics của API (Chương 1.10), mỗi phút
+09:41  eventLoopDelay p99=  31 ms  ELU=0.22  heapUsed=310 MB  rss=520 MB
+09:42  eventLoopDelay p99=6840 ms  ELU=0.97  heapUsed=780 MB  rss=1.02 GB
+09:43  eventLoopDelay p99=  29 ms  ELU=0.25  heapUsed=330 MB  rss=560 MB
+# CPU của container api lúc 09:42: khoảng 100% của một lõi; lõi còn lại gần như rảnh
+# PostgreSQL: không có truy vấn chậm nào trong slow log
+# Access log quanh 09:42
+09:41:58 GET /api/v1/admin/tenants/t_7/conversations/export?format=json  200  7.1s  48.2 MB
+# Thay đổi được deploy hôm thứ Sáu trước đó: “Thêm xuất toàn bộ hội thoại của tenant ra JSON cho quản trị viên”
+async function exportConversations(req, res) {
+  const rows = await repo.listAllMessages(req.tenantId);        // khoảng 300.000 dòng
+  res.json({ exportedAt: new Date().toISOString(), messages: rows });
+}</code></pre>
+    <p><b>Sự cố C (3 điểm).</b> Tenant gói Business có hạn mức 1.000 tài liệu, nhưng hệ thống ghi nhận 1.003 tài liệu. Log cho thấy 3 upload của tenant này bắt đầu cách nhau dưới 200 ms, lúc 09:15:02. Code kiểm tra hạn mức ở một phiên bản cũ:</p>
+    <pre><code>const used = await docsRepo.countByTenant(tenantId);
+if (used &gt;= plan.maxDocuments) throw new AppError("quota_exceeded", 409);
+const text = await extractInWorker(file);        // vài giây tới vài chục giây
+await withTransaction(async (tx) =&gt; { await docsRepo.insert(tx, …); await chunksRepo.insertMany(tx, …); });</code></pre>
+
+    <h3>Câu 11 — Phân tích backend Floor Map của một nhà cung cấp cũ (8 điểm)</h3>
+    <p>Trung tâm thương mại 6 tầng có 40 kiosk (Chương 1.2). Trước khi đội bạn tiếp quản, một nhà cung cấp khác đã dựng backend cho kiosk. Bản mô tả họ để lại:</p>
+    <ul>
+      <li>Một máy ảo trên cloud chạy <code>kiosk-api</code> (Node.js) và PostgreSQL. Khởi động bằng <code>node server.js</code> trong một phiên <code>screen</code>. Cập nhật bằng <code>git pull</code> rồi chạy lại.</li>
+      <li>Mỗi kiosk gọi <code>GET /map?floor=all</code> mỗi 10 giây. Phản hồi là JSON 3,2 MB chứa bản đồ cả 6 tầng và toàn bộ danh sách cửa hàng. Không có ETag hay cache.</li>
+      <li>Kiosk xác thực bằng một API key viết cứng trong ứng dụng kiosk. Cả 40 kiosk và máy dev của nhà cung cấp dùng chung một key.</li>
+      <li>Cổng quản trị nội dung chạy trong cùng process. Session của quản trị viên lưu trong bộ nhớ process (MemoryStore). Ban quản lý trung tâm sửa trực tiếp trên hệ thống này, và kiosk thấy thay đổi ngay.</li>
+      <li>Logo cửa hàng được tải lên và lưu vào <code>/home/ubuntu/kiosk-api/uploads</code>, nằm trong thư mục mã nguồn.</li>
+      <li>Port 5432 của PostgreSQL mở ra Internet “để nhà cung cấp hỗ trợ từ xa”.</li>
+      <li>Tìm kiếm cửa hàng: <code>stores.filter(s =&gt; new RegExp(req.query.q, "i").test(s.name))</code>.</li>
+      <li>Log ghi vào <code>app.log</code> bằng <code>fs.appendFileSync</code>, không xoay vòng.</li>
+      <li>Không có staging.</li>
+    </ul>
+    <p><b>Nhiệm vụ.</b></p>
+    <ol>
+      <li><b>(2 điểm)</b> Mô tả các thành phần và quan hệ giữa chúng (vẽ hoặc liệt kê): ai gọi ai, qua giao thức gì, dữ liệu và trạng thái nằm ở đâu.</li>
+      <li><b>(1 điểm)</b> Tính lưu lượng mạng kiosk tạo ra: theo Mbit/s ở đường ra của trung tâm thương mại, và theo GB mỗi ngày ở máy chủ.</li>
+      <li><b>(5 điểm)</b> Liệt kê ít nhất 8 rủi ro, mỗi rủi ro gắn với nguyên lý hoặc chương đã học. Xếp hạng 3 rủi ro nghiêm trọng nhất theo mức độ ảnh hưởng nhân khả năng xảy ra, và giải thích cách xếp hạng.</li>
+    </ol>
+
+    <div class="answers">
+      <h3>Đáp án và thang điểm Level 2</h3>
+      <details class="answer"><summary>Câu 9 (12 điểm)</summary><div>
+        <p><b>(a) Lời giải tham khảo.</b></p>
+        <table>
+          <thead><tr><th style="width:4%">#</th><th style="width:30%">Bước</th><th style="width:30%">Cơ chế</th><th>Có thể hỏng thế nào</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>SPA tạo request: body JSON, header <code>Accept: text/event-stream</code>, <code>Idempotency-Key</code> mới, cookie <code>sid</code> tự đính kèm (cùng origin)</td><td><code>fetch</code> + <code>ReadableStream</code>, không dùng <code>EventSource</code> vì cần POST</td><td>Sau 2 giờ, nếu đã deploy bản mới, SPA cũ có thể tải chunk JS không còn tồn tại: lỗi <code>vite:preloadError</code>, SPA tự tải lại trang</td></tr>
+            <tr><td>2</td><td>Phân giải <code>app.eap.example</code></td><td>DNS; TTL 300 s đã hết sau 2 giờ, nên hỏi lại recursive resolver</td><td>Resolver chậm hoặc lỗi: chờ lâu trước khi có kết nối; tên miền sai cấu hình: không vào được</td></tr>
+            <tr><td>3</td><td>Mở kết nối TCP tới 443</td><td>Bắt tay 3 bước, 1 RTT. Kết nối cũ gần như chắc chắn đã bị đóng do im lặng lâu</td><td>Firewall hoặc mạng: timeout kết nối</td></tr>
+            <tr><td>4</td><td>Bắt tay TLS</td><td>TLS 1.3, SNI, Nginx gửi đủ chuỗi chứng chỉ, trình duyệt kiểm tra; có HSTS</td><td>Chứng chỉ hết hạn vì gia hạn ACME lỗi, hoặc đồng hồ máy sai: trình duyệt chặn, không có cách bỏ qua do HSTS</td></tr>
+            <tr><td>5</td><td>Gửi request qua HTTP/2</td><td>Một stream trên kết nối HTTP/2</td><td>Body quá lớn: Nginx trả 413</td></tr>
+            <tr><td>6</td><td>Nginx (<code>web</code>) chuyển tiếp <code>/api/</code></td><td>Kết thúc TLS; phân giải <code>api</code> qua <code>resolver 127.0.0.11</code>; HTTP/1.1 tới <code>api:3000</code>; thêm <code>X-Forwarded-For</code> và <code>X-Forwarded-Proto</code>; không đệm phản hồi stream</td><td>API chết hoặc IP cũ: 502. Hết <code>proxy_read_timeout</code>: 504. Đệm nhầm: chữ hiện từng cục</td></tr>
+            <tr><td>7</td><td>Express nhận request</td><td><code>trust proxy</code> = 1 → <code>req.ip</code>, <code>req.secure</code> đúng; gắn <code>requestId</code>; access log; <code>express.json</code> giới hạn 100 kB</td><td>Body quá giới hạn: 413; JSON hỏng: 400</td></tr>
+            <tr><td>8</td><td>Session</td><td><code>express-session</code> đọc <code>sid</code>, tra <code>PgSessionStore</code> trong PostgreSQL qua pool. Session 8 giờ vẫn còn hạn sau 2 giờ</td><td>Pool cạn: chờ tới 5 giây rồi lỗi 503. Session hết hạn: 401</td></tr>
+            <tr><td>9</td><td>Kiểm tra trước khi stream</td><td><code>requireAuth</code>; rate limit; zod validate body; <code>Idempotency-Key</code>; ảnh chụp feature flag</td><td>429; 422 khi nội dung không hợp lệ; 409 khi trùng khóa đang xử lý. Lỗi trả bằng problem+json, <em>trước</em> khi stream bắt đầu</td></tr>
+            <tr><td>10</td><td>Kiểm tra quyền trên hội thoại</td><td>Repository lọc theo <code>tenant_id</code> lấy từ session, không từ request</td><td>Hội thoại không thuộc người dùng: 404</td></tr>
+            <tr><td>11</td><td>Bắt đầu stream</td><td><code>200</code>, <code>Content-Type: text/event-stream</code>, <code>X-Accel-Buffering: no</code>, không nén; gửi sự kiện <code>status</code> ngay</td><td>Từ đây không đổi được mã trạng thái nữa; lỗi sau đó phải gửi bằng sự kiện <code>error</code></td></tr>
+            <tr><td>12</td><td>Truy xuất đoạn tài liệu liên quan</td><td>Tạo embedding cho câu hỏi; truy vấn vector trên bảng <code>chunks</code>, lọc theo tenant; trả kết nối về pool trước khi gọi LLM</td><td>Giữ kết nối trong lúc gọi LLM: cạn pool dưới tải; truy vấn chậm khi thiếu index</td></tr>
+            <tr><td>13</td><td>Gọi LLM</td><td>HTTPS ra ngoài port 443, key của project production, có <code>AbortSignal</code> với timeout, nhận token dạng stream</td><td>429 hoặc 5xx từ nhà cung cấp: sự kiện <code>error</code> kèm mã. Timeout: dừng và báo lỗi</td></tr>
+            <tr><td>14</td><td>Chuyển token về client</td><td>Sự kiện <code>token</code>; <code>: ping</code> mỗi 15 giây khi im lặng; tôn trọng backpressure: <code>res.write()</code> trả <code>false</code> thì chờ <code>drain</code></td><td>Client đóng tab: sự kiện <code>close</code> → hủy lời gọi LLM để không tốn tiền vô ích</td></tr>
+            <tr><td>15</td><td>Trích dẫn và lưu</td><td>Sự kiện <code>citation</code>; transaction ngắn lưu tin nhắn và mức dùng token; sự kiện <code>done</code> kèm <code>messageId</code></td><td>Lỗi lưu sau khi đã stream: người dùng thấy câu trả lời nhưng tải lại trang thì mất; cần ghi log và cảnh báo</td></tr>
+            <tr><td>16</td><td>Đường về</td><td>Nginx chuyển từng sự kiện ngay qua stream HTTP/2; SPA phân tích sự kiện và hiển thị dần</td><td>Proxy trung gian (công ty, ngân hàng) gom phản hồi: chữ hiện một lần ở cuối (Chương 1.6)</td></tr>
+          </tbody>
+        </table>
+        <p><b>Thang điểm (a), 8 điểm:</b></p>
+        <ul>
+          <li>Có đủ 10 mốc bắt buộc, 0,5 điểm mỗi mốc, tối đa 5 điểm: DNS; TCP; TLS; Nginx chuyển tiếp; session tra trong PostgreSQL; validate và kiểm tra quyền theo tenant; truy xuất đoạn tài liệu; gọi LLM; stream SSE; lưu tin nhắn.</li>
+          <li>Có ít nhất 6 cách hỏng cụ thể kèm mã trạng thái hoặc triệu chứng đúng: 2 điểm.</li>
+          <li>Có ý riêng về stream (lỗi trước và sau khi stream bắt đầu, backpressure hoặc hủy khi client ngắt, đệm của proxy) và ý về khoảng 2 giờ (DNS hết TTL, kết nối mới, session còn hạn, lệch phiên bản SPA): 1 điểm.</li>
+        </ul>
+        <p><b>(b) Phân tích số đo.</b> Các giá trị của curl là cộng dồn, nên lấy hiệu số:</p>
+        <ul>
+          <li><b>DNS 4 ms:</b> có trong cache, bình thường.</li>
+          <li><b>TCP 148 ms:</b> khoảng 1 RTT, gấp gần 4 lần mức 40 ms. Bất thường.</li>
+          <li><b>TLS 309 ms:</b> khoảng 2 RTT của mạng này. TLS 1.3 chỉ cần 1 RTT. Bất thường.</li>
+          <li><b>Từ khi gửi request tới byte đầu tiên 1.849 ms.</b> Với sự kiện <code>status</code> được gửi ngay, con số này lẽ ra chỉ khoảng 1 RTT cộng vài chục ms xử lý. Bất thường nhất.</li>
+          <li><b>Phần stream 7,56 giây:</b> hợp lý cho một câu trả lời của LLM.</li>
+        </ul>
+        <p><b>Giả thuyết hợp nhất cả ba bất thường:</b> mạng văn phòng đi qua proxy hoặc thiết bị kiểm tra TLS của công ty khách hàng. Thiết bị này đặt ở nơi khác, làm RTT tăng. Nó tự bắt tay TLS với trình duyệt, có thể bằng TLS 1.2. Và nó đệm phản hồi, giống câu chuyện người dùng ngân hàng ở Chương 1.6.</p>
+        <p>Cách kiểm chứng:</p>
+        <ul>
+          <li>Chạy cùng lệnh từ một mạng khác ở Hà Nội, ví dụ 4G, và so sánh.</li>
+          <li>Dùng <code>curl -v</code> xem phiên bản TLS và <b>ai phát hành chứng chỉ</b>. Nếu bên phát hành là CA nội bộ của công ty khách hàng chứ không phải CA của EAP, giả thuyết gần như được xác nhận.</li>
+          <li>Ghi thời điểm từng sự kiện tới bằng <code>curl -N</code> kèm dấu thời gian mỗi dòng. Sự kiện tới thành cục là dấu hiệu bị đệm.</li>
+        </ul>
+        <p><b>Giả thuyết khác, phải loại trừ:</b></p>
+        <ul>
+          <li><b>Phía EAP gửi <code>status</code> muộn</b>, ví dụ sau bước truy xuất. Kiểm tra bằng log phía server: thời điểm nhận request và thời điểm ghi sự kiện đầu tiên.</li>
+          <li><b>Nginx đệm</b> vì thiếu <code>X-Accel-Buffering: no</code> hoặc bật nén cho stream. Kiểm tra header phản hồi.</li>
+          <li><b>RTT cao do định tuyến của nhà mạng.</b> Kiểm tra bằng <code>mtr</code>.</li>
+        </ul>
+        <p><b>Thang điểm (b), 4 điểm:</b></p>
+        <ul>
+          <li>Tính đúng hiệu số các pha: 1 điểm.</li>
+          <li>Nhận ra TCP và TLS bất thường, liên hệ đúng TLS 1.2 với 2 RTT: 1 điểm.</li>
+          <li>Nhận ra thời gian tới byte đầu tiên là bất thường nhất, vì <code>status</code> được gửi ngay: 1 điểm.</li>
+          <li>Có ít nhất hai giả thuyết, mỗi giả thuyết có cách kiểm chứng cụ thể: 1 điểm.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 10 (10 điểm)</summary><div>
+        <p><b>Sự cố A — Nginx giữ IP cũ của API do trôi lệch cấu hình.</b></p>
+        <ul>
+          <li><b>Nguyên nhân gốc:</b> file cấu hình Nginx trên máy khu vực thứ hai thiếu <code>resolver 127.0.0.11</code> và biến trong <code>proxy_pass</code>. Khi đó Nginx phân giải tên <code>api</code> một lần lúc nạp cấu hình, và tiếp tục gửi tới <code>172.18.0.5</code>, IP của container đã bị xóa. Container mới có IP <code>172.18.0.7</code>.</li>
+          <li><b>Bằng chứng quyết định:</b>
+            <ul>
+              <li>IP upstream trong log lỗi khác IP hiện tại của container.</li>
+              <li><code>grep -c resolver</code> trả về 0.</li>
+              <li>Chỉ một khu vực bị lỗi.</li>
+            </ul>
+          </li>
+          <li><b>Bằng chứng gây nhiễu:</b> trạng thái <code>healthy</code> của container. API vẫn khỏe; lỗi nằm ở đường đi tới nó.</li>
+          <li><b>Kiểm chứng:</b> <code>docker compose exec web nginx -s reload</code> làm lỗi biến mất ngay. So sánh cấu hình Nginx của hai máy.</li>
+          <li><b>Sửa tận gốc:</b> cấu hình Nginx phải nằm trong image <code>web</code>, đã được build và gắn tag như mọi artifact khác, không được chép tay hay sửa trên máy. Thêm một kiểm tra sau deploy: so cấu hình đang chạy với cấu hình trong repository, hoặc so digest của image giữa hai khu vực. Đây chính là bài học trôi lệch cấu hình của Chương 1.11, và bài học “máy thứ tám” của Knight Capital ở Chương 1.12.</li>
+        </ul>
+        <p><b>Thang điểm A, 3 điểm:</b></p>
+        <ul>
+          <li>Nguyên nhân đúng, kèm cơ chế Nginx phân giải tên một lần: 1 điểm.</li>
+          <li>Bằng chứng quyết định, và nhận ra trạng thái healthy gây nhiễu: 1 điểm.</li>
+          <li>Sửa tận gốc ở mức artifact hoặc quy trình, không chỉ “reload Nginx”: 1 điểm.</li>
+        </ul>
+
+        <p><b>Sự cố B — Event loop bị chặn bởi việc xuất hội thoại.</b></p>
+        <ul>
+          <li><b>Nguyên nhân gốc:</b> <code>res.json()</code> gọi <code>JSON.stringify</code> đồng bộ trên khoảng 300.000 dòng, tạo một chuỗi 48 MB trên thread chính. Trong vài giây đó, event loop không chạy được gì khác, nên mọi stream chat đều đứng. Thêm vào đó, toàn bộ 300.000 dòng được nạp vào bộ nhớ cùng lúc: heap tăng từ khoảng 310 MB lên 780 MB, RSS vượt 1 GB, tiến gần giới hạn bộ nhớ của container.</li>
+          <li><b>Bằng chứng quyết định:</b>
+            <ul>
+              <li><code>eventLoopDelay</code> p99 6,84 giây cùng ELU 0,97: thread chính bận liên tục.</li>
+              <li>CPU 100% của <em>một</em> lõi trong khi lõi kia rảnh: việc CPU chạy trên một thread.</li>
+              <li>Thời điểm trùng với request export 7,1 giây, 48 MB.</li>
+              <li>Thay đổi mới deploy hôm thứ Sáu.</li>
+            </ul>
+          </li>
+          <li><b>Bằng chứng gây nhiễu:</b> PostgreSQL không có truy vấn chậm. Lỗi không ở database. Heap tăng là hệ quả, không phải nguyên nhân của việc “đứng hình”.</li>
+          <li><b>Kiểm chứng:</b> gọi endpoint export trên staging có dữ liệu đủ lớn, trong lúc chạy một stream chat, và quan sát độ trễ vòng lặp. Hoặc chụp CPU profile bằng <code>--cpu-prof</code>.</li>
+          <li><b>Sửa tận gốc:</b>
+            <ul>
+              <li>Xuất theo kiểu stream: đọc bằng cursor theo lô, dùng <code>pipeline</code> qua bước chuyển thành JSON Lines rồi nén gzip, ghi ra file hoặc trả dần cho client. Đây chính là thiết kế <code>exportMessages</code> của Chương 1.10.</li>
+              <li>Tốt hơn nữa, biến export thành job chạy nền, trả 202, kèm đường dẫn tải khi xong.</li>
+              <li>Thêm vào checklist review: mọi endpoint có chi phí tỉ lệ với kích thước dữ liệu phải có giới hạn hoặc chạy theo stream (ADR của Chương 1.9).</li>
+              <li>Đặt cảnh báo khi <code>eventLoopDelay</code> p99 vượt ngưỡng.</li>
+            </ul>
+          </li>
+        </ul>
+        <p><b>Thang điểm B, 4 điểm:</b></p>
+        <ul>
+          <li>Nguyên nhân là việc CPU đồng bộ chặn event loop, chỉ ra đúng <code>JSON.stringify</code> hoặc <code>res.json</code>: 1,5 điểm.</li>
+          <li>Đọc đúng các chỉ số: ELU, một lõi, thời điểm trùng nhau: 1 điểm.</li>
+          <li>Nhận ra database là nhiễu: 0,5 điểm.</li>
+          <li>Sửa bằng stream hoặc job nền, kèm biện pháp phòng lặp lại: 1 điểm.</li>
+        </ul>
+
+        <p><b>Sự cố C — Race condition kiểu kiểm tra rồi hành động.</b></p>
+        <ul>
+          <li><b>Nguyên nhân gốc:</b> lúc kiểm tra, cả ba request đều đọc được <code>used = 999</code> hoặc nhỏ hơn, vì chưa request nào kịp ghi. Khoảng cách giữa kiểm tra và ghi kéo dài nhiều giây do bước trích văn bản. Cả ba cùng qua kiểm tra rồi cùng ghi.</li>
+          <li><b>Bằng chứng quyết định:</b> ba upload trong vòng 200 ms, và code có khoảng hở dài giữa đọc và ghi.</li>
+          <li><b>Kiểm chứng:</b> viết test đồng thời trên staging: đặt tenant ở mức 999, gửi 5 upload cùng lúc, và quan sát số tài liệu vượt hạn mức.</li>
+          <li><b>Sửa tận gốc:</b> kiểm tra và ghi phải là một thao tác nguyên tử ở nơi sở hữu trạng thái. Đó là UPDATE có điều kiện trên bảng <code>tenant_usage</code>, <code>… SET documents_used = documents_used + 1 WHERE tenant_id = $1 AND documents_used &lt; $2</code>, nằm trong transaction ghi tài liệu, đúng như Chương 1.10. Không có dòng nào được cập nhật thì từ chối. Có thể giữ thêm một lần kiểm tra sớm, trước khi trích văn bản, để báo lỗi nhanh, nhưng lần kiểm tra đó chỉ để trải nghiệm tốt hơn, không phải để đảm bảo đúng. Đưa test đồng thời vào bộ test.</li>
+        </ul>
+        <p><b>Thang điểm C, 3 điểm:</b></p>
+        <ul>
+          <li>Gọi đúng tên và cơ chế race condition, chỉ ra khoảng hở do bước trích văn bản: 1 điểm.</li>
+          <li>Cách sửa nguyên tử tại database (UPDATE có điều kiện hoặc tương đương), đặt trong transaction ghi: 1,5 điểm. Đề xuất khóa trong bộ nhớ process (mutex của Node.js) chỉ được 0,5 điểm, vì nó không đúng khi có nhiều instance.</li>
+          <li>Có test đồng thời để phòng lặp lại: 0,5 điểm.</li>
+        </ul>
+      </div></details>
+      <details class="answer"><summary>Câu 11 (8 điểm)</summary><div>
+        <p><b>1. Thành phần và quan hệ.</b></p>
+        <ul>
+          <li><b>Một máy ảo duy nhất chứa:</b> process <code>kiosk-api</code> (API cho kiosk, cổng quản trị, session quản trị trong bộ nhớ, file logo trong thư mục mã nguồn) và PostgreSQL (dữ liệu bản đồ, cửa hàng).</li>
+          <li><b>40 kiosk</b> trong mạng của trung tâm thương mại, cùng chung một đường ra Internet, gọi HTTP(S) tới máy ảo mỗi 10 giây, xác thực bằng một key dùng chung.</li>
+          <li><b>Quản trị viên của trung tâm</b> dùng trình duyệt vào cổng quản trị trên cùng process.</li>
+          <li><b>Nhà cung cấp</b> kết nối thẳng vào PostgreSQL qua Internet.</li>
+          <li><b>Trạng thái nằm ở:</b> PostgreSQL, bộ nhớ process (session), đĩa của máy ảo (logo, log). Không có gì được sao lưu tách biệt. Process không có service manager.</li>
+        </ul>
+        <p><b>2. Lưu lượng.</b></p>
+        <ul>
+          <li>Mỗi kiosk: 3,2 MB mỗi 10 giây, tức 0,32 MB/s.</li>
+          <li>Cả 40 kiosk: 12,8 MB/s, khoảng 102 Mbit/s liên tục ở đường ra của trung tâm. Nhiều khả năng bão hòa đường truyền dùng chung của cả trung tâm.</li>
+          <li>Mỗi ngày: 86.400 / 10 = 8.640 lần gọi mỗi kiosk; × 3,2 MB × 40 ≈ 1,1 TB mỗi ngày ở máy chủ. Đây cũng là chi phí băng thông đi ra của cloud.</li>
+        </ul>
+        <p>Trong khi dữ liệu chỉ đổi vài lần mỗi ngày. Có ETag và 304 (Chương 1.7) thì phần lớn các lần gọi chỉ tốn vài trăm byte.</p>
+        <p><b>3. Rủi ro.</b></p>
+        <table>
+          <thead><tr><th style="width:34%">Rủi ro</th><th>Hậu quả</th><th style="width:20%">Liên hệ</th></tr></thead>
+          <tbody>
+            <tr><td>PostgreSQL mở port 5432 ra Internet</td><td>Bị dò mật khẩu, bị đánh cắp hoặc xóa dữ liệu, bị tống tiền</td><td>1.5, 1.11 (chỉ cửa vào cần thiết được mở)</td></tr>
+            <tr><td>Một API key cho 40 kiosk và máy dev, viết cứng trong ứng dụng</td><td>Lộ một chỗ là lộ tất cả; không thu hồi được riêng một kiosk; muốn đổi key phải cập nhật ứng dụng trên mọi kiosk</td><td>1.8 (token riêng từng thiết bị, lưu bản băm), 1.12 (secret riêng theo môi trường)</td></tr>
+            <tr><td>Regex dựng từ input của người dùng</td><td>ReDoS: một chuỗi tìm kiếm độc hại chặn event loop, mọi kiosk đứng</td><td>1.10</td></tr>
+            <tr><td>Lưu lượng 3,2 MB mỗi 10 giây, không có cache</td><td>Bão hòa mạng của trung tâm, chi phí băng thông cao, kiosk chậm</td><td>1.6, 1.7 (ETag, 304, đồng bộ theo thay đổi)</td></tr>
+            <tr><td>Sửa nội dung trực tiếp trên production, kiosk thấy ngay, không có staging</td><td>Một lỗi nhập liệu hiện ngay trên 40 màn hình; không có bước xem trước, không quay lại được</td><td>1.12 (nội dung được thăng cấp riêng, xem trước trên kiosk ở phòng lab)</td></tr>
+            <tr><td>Chạy bằng <code>screen</code>, cập nhật bằng <code>git pull</code></td><td>Máy khởi động lại thì service không tự chạy; không biết phiên bản nào đang chạy; không rollback được; tắt process cắt ngang request</td><td>1.9 (service manager, tắt có trật tự), 1.11 (artifact bất biến)</td></tr>
+            <tr><td>Logo trong thư mục mã nguồn</td><td>Mất khi dọn hoặc clone lại; dễ bị ghi đè khi <code>git pull</code>; không được sao lưu</td><td>1.3 (state tách khỏi code), 1.11 (volume)</td></tr>
+            <tr><td>Log bằng <code>appendFileSync</code>, không xoay vòng</td><td>I/O đồng bộ chặn event loop; đầy đĩa, kéo PostgreSQL chết theo</td><td>1.9, 1.10, 1.11 (log ra stdout, giới hạn kích thước log)</td></tr>
+            <tr><td>Session trong bộ nhớ process</td><td>Khởi động lại là mọi quản trị viên bị đăng xuất; bộ nhớ tăng dần; không chạy được nhiều instance</td><td>1.3, 1.8 (MemoryStore)</td></tr>
+            <tr><td>Một máy ảo, không sao lưu tách biệt</td><td>Máy hỏng là mất toàn bộ: dữ liệu, logo, dịch vụ</td><td>1.1 (điểm lỗi đơn lẻ)</td></tr>
+          </tbody>
+        </table>
+        <p><b>Xếp hạng tham khảo:</b></p>
+        <ol>
+          <li><b>PostgreSQL mở ra Internet.</b> Khả năng xảy ra cao: bị quét trong vài giờ. Ảnh hưởng rất cao: mất hoặc lộ toàn bộ dữ liệu. Sửa trong ngày.</li>
+          <li><b>Regex từ input,</b> cùng với log đồng bộ. Một người ở kiosk gõ chuỗi tìm kiếm là đủ làm cả 40 kiosk đứng. Khả năng cao vì kiosk ở nơi công cộng. Ảnh hưởng cao.</li>
+          <li><b>Key dùng chung và viết cứng.</b> Ảnh hưởng cao, và rất khó khắc phục sau khi lộ, vì phải cập nhật mọi kiosk.</li>
+        </ol>
+        <p>Có thể xếp lưu lượng mạng vào nhóm ba nếu trung tâm đã thấy mạng chậm. Rủi ro ấy là chắc chắn, nhưng ảnh hưởng chủ yếu là chi phí và trải nghiệm. Xếp hạng khác vẫn được điểm nếu lập luận theo ảnh hưởng nhân khả năng một cách nhất quán.</p>
+        <p><b>Thang điểm, 8 điểm:</b></p>
+        <ul>
+          <li>Phần 1: có đủ thành phần, giao thức và vị trí trạng thái, 2 điểm. Thiếu vị trí trạng thái trừ 1 điểm.</li>
+          <li>Phần 2: tính đúng cả Mbit/s và GB/ngày, 1 điểm. Đúng một trong hai, 0,5 điểm.</li>
+          <li>Phần 3: 8 rủi ro đúng, mỗi rủi ro có liên hệ, 0,375 điểm mỗi rủi ro, tối đa 3 điểm. Xếp hạng có lập luận theo ảnh hưởng nhân khả năng, 2 điểm. Xếp hạng không có lý do, 0 điểm cho phần này.</li>
+        </ul>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────── LEVEL 3 ─────────────────────────────── -->
+  <section id="level-3">
+    <h2>Level 3 — Design (30 điểm)</h2>
+
+    <h3>Câu 12 — Thiết kế dịch vụ OCR cho tài liệu scan</h3>
+    <div class="exercise-block">
+      <h4>Bối cảnh</h4>
+      <p>Khoảng 30% tài liệu khách hàng tải lên EAP là PDF scan: không có lớp văn bản, nên bước trích văn bản hiện trả về rỗng và tài liệu bị đánh dấu <code>failed</code>. Đội quyết định tự chạy một engine OCR mã nguồn mở, viết bằng Python. Số liệu đo trên máy thử, mang tính minh họa:</p>
+      <ul>
+        <li>Khoảng 2 giây cho mỗi trang trên một lõi CPU. Gần như toàn bộ là việc CPU.</li>
+        <li>Mỗi process OCR dùng 400–600 MB RAM khi chạy.</li>
+        <li>Tài liệu tối đa khoảng 300 trang (giới hạn 50 MB hiện có).</li>
+      </ul>
+      <p>Quý tới EAP có 60 tenant. Dự kiến mỗi ngày khoảng 60 tài liệu scan, trung bình 40 trang. Khi một tenant mới chuyển dữ liệu sang, họ có thể tải lên một lần 500 tài liệu scan, khoảng 20.000 trang.</p>
+      <h4>Yêu cầu</h4>
+      <ol>
+        <li>OCR không được làm chậm chat hay các upload bình thường.</li>
+        <li>Ở điều kiện bình thường, một tài liệu scan xong trong 30 phút kể từ khi tải lên.</li>
+        <li>Không mất việc khi deploy, khi worker bị kill hay khi máy chủ khởi động lại.</li>
+        <li>Người dùng thấy tiến độ, ví dụ “đã xử lý 120/300 trang”.</li>
+        <li>Một tenant tải lên hàng loạt không được làm tenant khác chờ hàng giờ.</li>
+      </ol>
+      <h4>Ràng buộc</h4>
+      <ul>
+        <li>Máy chủ hiện tại (2 vCPU, 4 GB) đã dùng gần hết ngân sách bộ nhớ: chỉ còn khoảng 0,7 GB, dành cho page cache và đột biến (Chương 1.9).</li>
+        <li>Được thêm tối đa <b>một</b> máy chủ 2 vCPU, 4 GB, trong cùng mạng riêng với máy hiện tại.</li>
+        <li>Chưa dùng message broker: quyết định trì hoãn từ Chương 1.2 vẫn còn hiệu lực.</li>
+        <li>Hợp đồng không cho phép gửi tài liệu ra dịch vụ OCR bên ngoài.</li>
+        <li>Đội 6 người. Promotion làm theo danh sách kiểm tra như Chương 1.12.</li>
+      </ul>
+      <h4>Nhiệm vụ</h4>
+      <ol type="a">
+        <li><b>(6 điểm) Vị trí và cách giao tiếp.</b> OCR chạy ở đâu, API và OCR nói chuyện với nhau thế nào. Đưa ra ít nhất ba phương án, so sánh theo các yêu cầu và ràng buộc, rồi chọn một.</li>
+        <li><b>(5 điểm) Mô hình job và API.</b> Trạng thái của job; API cho SPA (tiến độ, làm lại); giao diện giữa API và OCR; cách xử lý idempotency.</li>
+        <li><b>(6 điểm) Năng lực xử lý và đồng thời.</b> Tính throughput; thời gian cho một tài liệu 300 trang và cho đợt 20.000 trang; cách chia công bằng giữa các tenant; giới hạn hàng đợi; timeout; ngân sách bộ nhớ của máy mới.</li>
+        <li><b>(6 điểm) Đóng gói, mạng và deploy.</b> Các điểm chính của Dockerfile cho worker Python; file Compose cho máy mới; bảo mật kết nối giữa hai máy; tắt có trật tự giữa chừng một tài liệu; deploy và rollback.</li>
+        <li><b>(4 điểm) Môi trường và phát hành.</b> Dữ liệu test cho dev và staging; cấu hình và secret theo môi trường; cờ phát hành và cờ dừng khẩn cấp.</li>
+        <li><b>(3 điểm) Kịch bản lỗi.</b> Ít nhất bốn kịch bản, và hệ thống phản ứng thế nào trong từng kịch bản.</li>
+      </ol>
+      <h4>Tiêu chí đánh giá</h4>
+      <ul>
+        <li>Mọi quyết định có lý do gắn với yêu cầu, ràng buộc hoặc nguyên lý đã học.</li>
+        <li>Có số liệu: throughput, thời gian, bộ nhớ. Số liệu dùng để <em>loại</em> phương án, không chỉ để minh họa.</li>
+        <li>Thiết kế dùng lại được những gì EAP đã có (job, outbox, Semaphore, Compose, promotion) thay vì đưa thêm công nghệ mới không cần thiết.</li>
+        <li>Các trường hợp lỗi được nghĩ tới từ đầu, không phải thêm vào cuối.</li>
+      </ul>
+    </div>
+    <details class="reveal" data-role="hints"><summary>Gợi ý tiếp cận</summary><div>
+      <ul>
+        <li>Bắt đầu bằng phép tính: 0,7 GB còn lại và hai lõi CPU đang phục vụ chat có chứa nổi một process OCR 600 MB chạy liên tục không?</li>
+        <li>Một request HTTP chờ 10 phút để OCR xong thì chuyện gì xảy ra khi deploy, khi proxy có timeout, khi worker bị kill?</li>
+        <li>Không có broker thì “hàng đợi bền vững” có thể nằm ở đâu? Ai đang sở hữu database?</li>
+        <li>Worker đang làm dở thì bị kill. Làm sao hệ thống biết job đó cần được giao lại, và làm sao không xử lý trùng?</li>
+        <li>Công bằng giữa các tenant: một tenant có 500 tài liệu chờ, một tenant khác vừa tải lên 1 tài liệu. Worker nên lấy tài liệu nào tiếp theo?</li>
+      </ul>
+    </div></details>
+    <details class="reveal" data-role="solution"><summary>Lời giải tham khảo và thang điểm</summary><div>
+      <p><b>(a) Vị trí và cách giao tiếp.</b></p>
+      <table>
+        <thead><tr><th style="width:26%">Phương án</th><th>Đánh giá</th></tr></thead>
+        <tbody>
+          <tr><td>1. Chạy OCR trên máy hiện tại, như một process con hoặc container cạnh API</td><td><b>Loại.</b> Một process OCR 600 MB gần như ăn hết 0,7 GB dự phòng. Hai lõi CPU đang phục vụ chat và worker PDF; OCR là việc CPU kéo dài nhiều phút, nên tranh CPU trực tiếp với chat. Vi phạm yêu cầu 1.</td></tr>
+          <tr><td>2. Dịch vụ OCR trên máy mới, API gọi đồng bộ qua HTTP và chờ kết quả</td><td><b>Loại.</b> Một tài liệu 300 trang mất khoảng 10 phút. Request treo lâu như vậy sẽ chạm timeout của proxy, mất khi deploy API hoặc OCR, và không có hàng đợi: 500 tài liệu cùng lúc sẽ làm sập dịch vụ OCR hoặc phải tự xếp hàng trong bộ nhớ. Vi phạm yêu cầu 3 và 5.</td></tr>
+          <tr><td>3. Máy mới chạy worker; job lưu bền vững trong bảng <code>ocr_jobs</code> của PostgreSQL; worker nhận việc và trả kết quả qua <b>API nội bộ</b> của EAP</td><td><b>Chọn.</b> Hàng đợi bền vững mà không cần broker, theo đúng tinh thần outbox của Chương 1.10. API vẫn là chủ duy nhất của database. Worker không có quyền vào database, nên phạm vi thiệt hại khi worker bị chiếm quyền nhỏ. Worker không giữ trạng thái, nên deploy và mở rộng dễ.</td></tr>
+          <tr><td>4. Như phương án 3, nhưng worker kết nối thẳng PostgreSQL</td><td>Khả thi, ít code hơn. Nhưng phải mở PostgreSQL ra mạng riêng (publish trên IP riêng, cấu hình <code>pg_hba</code>, firewall), cấp user database riêng với quyền hẹp, và hai nơi cùng hiểu schema. Là phương án dự phòng nếu API nội bộ trở thành nút cổ chai.</td></tr>
+        </tbody>
+      </table>
+      <p><b>Thang điểm (a), 6 điểm:</b></p>
+      <ul>
+        <li>Có ít nhất ba phương án thật sự khác nhau: 1,5 điểm.</li>
+        <li>Loại phương án 1 bằng ngân sách bộ nhớ và CPU có con số: 1,5 điểm.</li>
+        <li>Loại cách gọi đồng bộ bằng timeout, deploy hoặc hàng đợi: 1,5 điểm.</li>
+        <li>Chọn hàng đợi bền vững, có lý do về quyền sở hữu dữ liệu và không cần broker: 1,5 điểm.</li>
+      </ul>
+
+      <p><b>(b) Mô hình job và API.</b></p>
+      <pre><code>CREATE TABLE ocr_jobs (
+  id            text PRIMARY KEY,                 -- 'ocr_…'
+  tenant_id     uuid NOT NULL,
+  document_id   text NOT NULL UNIQUE,             -- mỗi tài liệu tối đa một job đang sống
+  status        text NOT NULL CHECK (status IN ('queued', 'running', 'done', 'failed')),
+  attempt       int  NOT NULL DEFAULT 0,
+  lease_token   uuid,                             -- đổi mỗi lần giao việc
+  lease_until   timestamptz,
+  pages_total   int,
+  pages_done    int  NOT NULL DEFAULT 0,
+  last_error    text,
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+-- Kết quả theo trang, để làm tiếp từ trang dang dở và để ghi lặp lại vô hại
+CREATE TABLE ocr_pages (
+  job_id  text REFERENCES ocr_jobs(id) ON DELETE CASCADE,
+  page_no int  NOT NULL,
+  text    text NOT NULL,
+  PRIMARY KEY (job_id, page_no)                    -- ghi lại cùng trang: ON CONFLICT DO UPDATE
+);</code></pre>
+      <ul>
+        <li><b>API cho SPA:</b> không thêm giá trị mới vào enum <code>status</code> của tài liệu. Tài liệu vẫn ở <code>processing</code>, kèm một trường mới <code>processing: { stage: "ocr", pagesDone, pagesTotal }</code>. Đây là thay đổi chỉ thêm, nên client cũ là tolerant reader không bị vỡ (Chương 1.7). SPA dùng short polling <code>GET /api/v1/documents/{id}</code> mỗi 5 giây như quyết định ở Chương 1.4. Muốn làm lại thì gọi <code>POST /api/v1/documents/{id}/reprocess-jobs</code>, trả 202 kèm <code>Idempotency-Key</code>, giống <code>reindex-jobs</code>.</li>
+        <li><b>API nội bộ</b>, chỉ nghe trên mạng riêng, xác thực bằng token của service:
+          <ul>
+            <li><code>POST /internal/v1/ocr-jobs/claim</code>: trả 200 kèm job, <code>lease_token</code> và <code>lease_until</code>; trả 204 khi không có việc.</li>
+            <li><code>GET /internal/v1/ocr-jobs/{id}/file</code>: stream file.</li>
+            <li><code>PUT /internal/v1/ocr-jobs/{id}/pages/{n}</code>: ghi văn bản của một trang, kèm <code>lease_token</code>. Cũng là nhịp gia hạn lease.</li>
+            <li><code>POST /internal/v1/ocr-jobs/{id}/complete</code> và <code>/fail</code>.</li>
+          </ul>
+        </li>
+        <li><b>Idempotency và chống xử lý trùng:</b> ghi trang theo khóa (job, trang), nên ghi lại là vô hại. Mọi lời gọi ghi đều kèm <code>lease_token</code>. Nếu lease đã hết hạn và job đã được giao cho worker khác, token cũ bị từ chối với 409. Như vậy worker “tưởng mình còn sống” không ghi đè được kết quả của worker mới.</li>
+      </ul>
+      <p><b>Thang điểm (b), 5 điểm:</b></p>
+      <ul>
+        <li>Trạng thái job có lease (hoặc cơ chế tương đương) để giao lại việc: 1,5 điểm.</li>
+        <li>Tiến độ cho SPA mà không phá vỡ hợp đồng API hiện có: 1 điểm.</li>
+        <li>Giao diện API–worker rõ ràng: 1 điểm.</li>
+        <li>Idempotency khi ghi kết quả và chống worker cũ ghi đè: 1,5 điểm.</li>
+      </ul>
+
+      <p><b>(c) Năng lực xử lý và đồng thời.</b></p>
+      <ul>
+        <li><b>Throughput.</b> Máy mới 2 vCPU chạy 2 process OCR, mỗi lõi một process. OCR là việc CPU, nên thêm process cũng không tăng throughput. Tổng: 2 lõi / 2 giây mỗi trang = 1 trang mỗi giây = 3.600 trang mỗi giờ.</li>
+        <li><b>Ngày bình thường:</b> 60 × 40 = 2.400 trang, khoảng 40 phút làm việc mỗi ngày.</li>
+        <li><b>Một tài liệu 300 trang</b> trên một process: 300 × 2 = 600 giây = 10 phút. Đạt yêu cầu 30 phút nếu không phải chờ quá 20 phút trong hàng.</li>
+        <li><b>Đợt 20.000 trang:</b> khoảng 5,6 giờ nếu dùng cả hai process, khoảng 11 giờ nếu chỉ một. Không thể xong trong 30 phút. Yêu cầu 2 vì vậy chỉ áp dụng cho “điều kiện bình thường”, và tenant chuyển dữ liệu cần được báo trước thời gian dự kiến.</li>
+        <li><b>Công bằng:</b> khi nhận việc, chọn job cũ nhất trong số các tenant <em>chưa có job nào đang chạy</em>. Tenant đang chuyển dữ liệu chỉ chiếm một process; process còn lại phục vụ các tenant khác, nên tài liệu lẻ của họ chỉ phải chờ tối đa một tài liệu. Khi không tenant nào khác chờ, cho phép tenant đó dùng cả hai process, để máy không ngồi không.
+          <pre><code>-- Nhận việc nguyên tử (khóa dòng kiểu SKIP LOCKED sẽ học kỹ ở Chương 2.9 và 4.13)
+UPDATE ocr_jobs SET status = 'running', attempt = attempt + 1,
+       lease_token = gen_random_uuid(), lease_until = now() + interval '2 minutes'
+WHERE id = (
+  SELECT j.id FROM ocr_jobs j
+  WHERE (j.status = 'queued' OR (j.status = 'running' AND j.lease_until &lt; now()))
+    AND j.attempt &lt; 3
+  ORDER BY (EXISTS (SELECT 1 FROM ocr_jobs r WHERE r.tenant_id = j.tenant_id
+                    AND r.status = 'running' AND r.lease_until &gt;= now())),  -- tenant chưa có job chạy được ưu tiên
+           j.created_at
+  LIMIT 1 FOR UPDATE SKIP LOCKED
+)
+RETURNING *;</code></pre>
+        </li>
+        <li><b>Giới hạn hàng đợi:</b> hàng đợi nằm trong database nên bền vững, nhưng vẫn phải có giới hạn. Mỗi tenant tối đa 1.000 tài liệu chờ OCR; vượt thì upload trả 429 kèm thông báo rõ ràng. Đây là backpressure của Chương 1.10 áp ở cửa vào.</li>
+        <li><b>Timeout:</b> mỗi trang tối đa 60 giây, quá thì đánh dấu trang lỗi và đi tiếp. Mỗi job tối đa 60 phút. Lease 2 phút, gia hạn mỗi lần ghi một trang (khoảng 2 giây một lần), nên một worker chết chỉ làm job chậm tối đa 2 phút.</li>
+        <li><b>Bộ nhớ máy mới:</b> 2 × 600 MB = 1,2 GB, cộng hệ điều hành và Docker khoảng 0,4 GB, cộng file tạm của tài liệu đang xử lý. Còn dư hơn 2 GB. Mỗi container đặt <code>mem_limit: 768m</code> để một tài liệu bất thường chỉ làm chết một worker.</li>
+        <li><b>Phía API:</b> các endpoint nội bộ đều nhẹ. Stream file bằng <code>pipeline</code> để không nạp cả file vào bộ nhớ. Sau khi OCR xong, tài liệu đi tiếp qua bước chia đoạn và tạo embedding hiện có, vẫn dùng giới hạn đồng thời 2 của Chương 1.9.</li>
+      </ul>
+      <p><b>Thang điểm (c), 6 điểm:</b></p>
+      <ul>
+        <li>Tính đúng throughput và các thời gian: 2 điểm.</li>
+        <li>Nhận ra đợt 20.000 trang không thể xong trong 30 phút và xử lý điều đó một cách trung thực: 1 điểm.</li>
+        <li>Cơ chế công bằng cụ thể: 1,5 điểm.</li>
+        <li>Giới hạn hàng đợi, timeout và ngân sách bộ nhớ: 1,5 điểm.</li>
+      </ul>
+
+      <p><b>(d) Đóng gói, mạng và deploy.</b></p>
+      <ul>
+        <li><b>Dockerfile của worker:</b>
+          <ul>
+            <li>Base image ghim phiên bản, ví dụ <code>python:3.12-slim-bookworm</code>.</li>
+            <li>Cài engine OCR và gói ngôn ngữ tiếng Việt, Nhật, Anh bằng <code>apt-get install --no-install-recommends</code>, trong cùng một <code>RUN</code> với bước dọn cache của apt.</li>
+            <li>Dependency Python ghim phiên bản trong lockfile, chép trước mã nguồn để tận dụng cache.</li>
+            <li>User không phải root; <code>CMD</code> dạng exec; không có secret nào.</li>
+          </ul>
+        </li>
+        <li><b>Compose trên máy mới:</b>
+          <pre><code># ocr/compose.yaml (máy ocr-1, 10.0.1.30)
+services:
+  ocr-worker:
+    image: registry.example.com/eap/ocr-worker:${EAP_VERSION:?chưa đặt EAP_VERSION}
+    env_file: /etc/eap/ocr.env              # INTERNAL_API_URL, INTERNAL_SERVICE_TOKEN, APP_ENV
+    deploy:
+      replicas: 2                           # mỗi lõi một worker
+    init: true                              # engine OCR chạy process con
+    stop_grace_period: 90s                  # đủ để làm xong trang đang dở và báo trả việc
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+    restart: unless-stopped
+    # không có "ports": worker chỉ gọi ra, không nhận kết nối vào</code></pre>
+        </li>
+        <li><b>Mạng và bảo mật giữa hai máy:</b>
+          <ul>
+            <li>API mở thêm một listener nội bộ (port 3001) chỉ cho các route <code>/internal/</code>. Listener này được publish trên IP riêng: <code>"10.0.1.10:3001:3001"</code>, không phải trên mọi địa chỉ.</li>
+            <li>Vì port đã publish đi vòng qua ufw (Chương 1.11), việc giới hạn nguồn phải làm ở firewall của mạng riêng hoặc của nhà cung cấp cloud: chỉ cho <code>10.0.1.30</code> vào port 3001.</li>
+            <li>Mỗi request nội bộ còn phải có token của service. Token sinh riêng cho từng môi trường, và chỉ được gọi các route <code>/internal/</code>.</li>
+          </ul>
+        </li>
+        <li><b>Tắt có trật tự:</b> khi nhận SIGTERM, worker:
+          <ol>
+            <li>Ngừng nhận việc mới.</li>
+            <li>Làm xong trang đang dở (tối đa 60 giây) và ghi trang đó.</li>
+            <li>Gọi <code>fail</code> với lý do “shutdown” để trả job về hàng đợi ngay, không chờ lease hết hạn.</li>
+            <li>Thoát mã 0.</li>
+          </ol>
+          Job được worker khác nhận và làm tiếp từ trang <code>pages_done + 1</code>, vì kết quả đã được lưu theo từng trang.</li>
+        <li><b>Deploy và rollback:</b> image gắn tag theo commit, đi qua promotion như API.
+          <ul>
+            <li>Thứ tự deploy: migration thêm bảng (chỉ thêm, tương thích ngược) → API có endpoint nội bộ → worker.</li>
+            <li>Rollback worker: deploy lại tag trước.</li>
+            <li>Rollback API: chỉ an toàn nếu bản cũ chịu được các bảng mới. Với migration chỉ thêm như ở đây thì được.</li>
+          </ul>
+        </li>
+      </ul>
+      <p><b>Thang điểm (d), 6 điểm:</b></p>
+      <ul>
+        <li>Các điểm chính của Dockerfile: ghim phiên bản, user không phải root, CMD dạng exec, không secret: 1,5 điểm.</li>
+        <li>Compose có giới hạn bộ nhớ, thời gian tắt, giới hạn log, không publish port: 1 điểm.</li>
+        <li>Kết nối giữa hai máy an toàn: không mở database, publish trên IP riêng, nhận ra ufw bị đi vòng, có token: 1,5 điểm.</li>
+        <li>Tắt có trật tự giữa chừng tài liệu, không mất việc: 1 điểm.</li>
+        <li>Thứ tự deploy và điều kiện rollback: 1 điểm.</li>
+      </ul>
+
+      <p><b>(e) Môi trường và phát hành.</b></p>
+      <ul>
+        <li><b>Dữ liệu test:</b>
+          <ul>
+            <li>Tài liệu scan công khai (văn bản pháp luật, báo cáo công khai) bằng tiếng Việt, Nhật, Anh, kèm văn bản chuẩn để đo tỉ lệ lỗi ký tự.</li>
+            <li>Tài liệu scan tổng hợp: in văn bản ra ảnh rồi thêm nhiễu, nghiêng, độ phân giải thấp.</li>
+            <li>Không dùng tài liệu của khách hàng (Chương 1.12).</li>
+          </ul>
+        </li>
+        <li><b>Staging</b> chạy worker ngay trên máy staging, với 1 process, để không tốn thêm máy. Đây là khác biệt có chủ đích, phải ghi lại: throughput đo trên staging không đại diện cho production. Trước khi bật cho tenant, đo throughput một lần trên chính máy <code>ocr-1</code>, khi cờ còn tắt và chưa có job nào.</li>
+        <li><b>Cấu hình:</b>
+          <ul>
+            <li><code>OCR_LANGS</code>, <code>OCR_PAGE_TIMEOUT_S</code>, <code>INTERNAL_API_URL</code>, <code>APP_ENV</code>.</li>
+            <li><code>INTERNAL_SERVICE_TOKEN</code> là secret, sinh riêng cho từng môi trường.</li>
+            <li>Khi khởi động, worker gọi một endpoint nội bộ trả về <code>APP_ENV</code> của API, và từ chối chạy nếu khác <code>APP_ENV</code> của mình. Đây là hàng rào môi trường áp cho kết nối giữa hai service.</li>
+          </ul>
+        </li>
+        <li><b>Cờ:</b>
+          <ul>
+            <li>Cờ release <code>documents.ocr</code>, theo tenant, mặc định tắt. Khi tắt, tài liệu scan vẫn báo lỗi rõ ràng như hiện nay.</li>
+            <li>Cờ ops <code>documents.ocr-enabled</code>, dừng khẩn cấp: endpoint <code>claim</code> trả 204 khi cờ tắt, nên mọi worker ngừng nhận việc trong vòng 30 giây (TTL của cache cờ). Job vẫn nằm trong hàng đợi, không mất.</li>
+          </ul>
+        </li>
+      </ul>
+      <p><b>Thang điểm (e), 4 điểm:</b></p>
+      <ul>
+        <li>Dữ liệu test không dùng tài liệu khách hàng, có cách đo chất lượng: 1,5 điểm.</li>
+        <li>Ghi rõ khác biệt giữa staging và production cùng cách bù: 1 điểm.</li>
+        <li>Secret theo môi trường, và có cờ release cùng cờ dừng khẩn cấp: 1,5 điểm.</li>
+      </ul>
+
+      <p><b>(f) Kịch bản lỗi.</b></p>
+      <table>
+        <thead><tr><th style="width:32%">Kịch bản</th><th>Phản ứng của hệ thống</th></tr></thead>
+        <tbody>
+          <tr><td>Worker bị OOM kill giữa chừng</td><td>Lease hết hạn sau tối đa 2 phút. Worker khác nhận job, làm tiếp từ trang đã lưu, với <code>attempt</code> tăng lên.</td></tr>
+          <tr><td>Một tài liệu làm engine OCR treo hoặc chết mỗi lần chạy</td><td>Timeout từng trang. Sau 3 lần thử, job chuyển <code>failed</code> với lỗi rõ ràng, và không chặn hàng đợi.</td></tr>
+          <tr><td>API đang deploy hoặc mạng riêng gián đoạn</td><td>Worker thử lại với thời gian chờ tăng dần và có ngẫu nhiên (Chương 5.15). Lease có thể hết hạn, và việc ghi bằng token cũ bị từ chối, nên không xử lý trùng.</td></tr>
+          <tr><td>Worker cũ còn ghi kết quả sau khi job đã bị giao lại</td><td>Bị từ chối với 409 vì <code>lease_token</code> không khớp.</td></tr>
+          <tr><td>Một tenant tải lên 3.000 tài liệu</td><td>1.000 tài liệu đầu vào hàng; phần còn lại nhận 429 kèm hướng dẫn. Cơ chế công bằng giữ thời gian chờ của các tenant khác.</td></tr>
+          <tr><td>Máy <code>ocr-1</code> chết hẳn</td><td>Job nằm chờ trong database, không mất. Tài liệu scan chậm lại cho tới khi máy được dựng lại từ image và file Compose, vì không có trạng thái nào trên máy cần khôi phục. Có cảnh báo khi job cũ nhất chờ quá 30 phút.</td></tr>
+        </tbody>
+      </table>
+      <p><b>Thang điểm (f), 3 điểm:</b> 0,75 điểm mỗi kịch bản có phản ứng cụ thể, tối đa 4 kịch bản. Kịch bản chỉ ghi “retry” mà không nói về trùng lặp hay giới hạn số lần thì được 0,25 điểm.</p>
+    </div></details>
+  </section>
+
+  <!-- ─────────────────────────────── LEVEL 4 ─────────────────────────────── -->
+  <section id="level-4">
+    <h2>Level 4 — Evaluate (20 điểm)</h2>
+
+    <h3>Câu 13 — Phản biện đề xuất kiến trúc của một trợ lý AI</h3>
+    <p>Một thành viên hỏi trợ lý AI: “EAP sắp tăng từ 20 lên 60 tenant trong quý tới. Chúng tôi có 6 người, một máy chủ, Node.js, PostgreSQL. Cần kiến trúc gì?” Trợ lý trả lời rất tự tin:</p>
+    <aside class="callout" data-kind="note">
+      <ol>
+        <li>Tách hệ thống thành 6 microservice (identity, documents, ocr, chat, notification, admin), mỗi service một database riêng, chạy trên Kubernetes để tự mở rộng.</li>
+        <li>Dùng Kafka cho mọi giao tiếp giữa các service, để chúng tách rời hoàn toàn.</li>
+        <li>Chuyển REST sang GraphQL, vì GraphQL nhanh hơn REST.</li>
+        <li>Chat nên dùng WebSocket, vì SSE không hỗ trợ HTTP/2 và bị giới hạn 6 kết nối mỗi trình duyệt.</li>
+        <li>Chạy 3 bản API, lưu session trong bộ nhớ của từng bản và bật sticky session, để khỏi phải truy vấn database cho mỗi request.</li>
+        <li>Bỏ môi trường staging cho đỡ tốn, vì đã có feature flag và canary.</li>
+        <li>Dùng tag <code>latest</code> cho image, để các bản đang chạy luôn là phiên bản mới nhất.</li>
+        <li>Node.js đơn luồng nên không phù hợp với 60 tenant; nên viết lại backend bằng Go.</li>
+      </ol>
+    </aside>
+    <p><b>Nhiệm vụ.</b></p>
+    <ol type="a">
+      <li><b>(8 điểm)</b> Với từng đề xuất, đưa ra kết luận: chấp nhận, chấp nhận có sửa đổi, trì hoãn, hay bác bỏ. Lý do phải gắn với bối cảnh và số liệu của EAP.</li>
+      <li><b>(4 điểm)</b> Chỉ ra những phát biểu <em>sai về mặt sự thật kỹ thuật</em>, phân biệt với những phát biểu chỉ <em>phụ thuộc bối cảnh</em>. Với mỗi phát biểu sai, nêu điều đúng.</li>
+      <li><b>(4 điểm)</b> Viết một ADR ngắn cho quyết định có ảnh hưởng lớn nhất. ADR gồm bối cảnh, các phương án, quyết định, hệ quả, và điều kiện để xem xét lại.</li>
+      <li><b>(4 điểm)</b> Liệt kê những thông tin và số liệu bạn cần trước khi chốt kiến trúc cho 60 tenant. Rút ra một quy trình chung để đánh giá đề xuất kỹ thuật do AI tạo ra.</li>
+    </ol>
+
+    <div class="answers">
+      <h3>Đáp án và thang điểm Level 4</h3>
+      <details class="answer"><summary>Câu 13 (20 điểm)</summary><div>
+        <p><b>(a) Kết luận từng đề xuất.</b></p>
+        <table>
+          <thead><tr><th style="width:5%">#</th><th style="width:20%">Kết luận</th><th>Lý do</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>Trì hoãn; chấp nhận một phần</td><td>Chi phí của microservices (vận hành cụm, gỡ lỗi phân tán, dữ liệu nhất quán giữa nhiều database, deploy phối hợp) lớn hơn lợi ích với đội 6 người. Hệ thống đã chia module theo tính năng (Chương 1.3), có thể giữ dạng monolith có module rõ ràng. Phần chấp nhận: tách riêng <em>những thành phần có hồ sơ tài nguyên khác hẳn</em>, như worker OCR ở Câu 12. Phần III sẽ cho công cụ để quyết định chuyện tách service một cách có cơ sở.</td></tr>
+            <tr><td>2</td><td>Bác bỏ ở thời điểm này</td><td>Quyết định trì hoãn broker từ Chương 1.2 vẫn hợp lý. Outbox và bảng job trong PostgreSQL (Chương 1.10, Câu 12) đáp ứng nhu cầu hiện tại. “Mọi giao tiếp qua Kafka” còn biến các lời gọi cần câu trả lời ngay thành bất đồng bộ không cần thiết. Xem lại khi có nhu cầu phân phối sự kiện tới nhiều bên tiêu thụ, hoặc khi lưu lượng vượt khả năng của PostgreSQL (Chương 4.12).</td></tr>
+            <tr><td>3</td><td>Bác bỏ</td><td>Phát biểu sai (xem phần b). API v1 vừa ổn định, có app di động và spec-first (Chương 1.7). GraphQL giải quyết việc lấy thừa hoặc thiếu dữ liệu cho nhiều loại client khác nhau, nhưng đó không phải vấn đề hiện tại của EAP. Đổi lại, nó làm cache HTTP và giới hạn tốc độ khó hơn.</td></tr>
+            <tr><td>4</td><td>Bác bỏ</td><td>Lý do đưa ra sai. Chat là server stream về sau một request, nên SSE qua <code>fetch</code> là đúng mô hình (Chương 1.6). WebSocket đòi cấu hình proxy riêng, xác thực riêng, logic kết nối lại riêng. Xem lại nếu cần tương tác hai chiều thời gian thực, ví dụ nhiều người cùng sửa một tài liệu.</td></tr>
+            <tr><td>5</td><td>Chấp nhận có sửa đổi</td><td>Nhiều bản API là hướng đúng về độ sẵn sàng: một máy chủ là điểm lỗi đơn lẻ (Chương 1.1). Nhưng bác bỏ phần session trong bộ nhớ và sticky session. Mỗi lần deploy hay một bản chết là người dùng bị đăng xuất; tải dồn không đều; và nó phá vỡ nguyên tắc process không giữ trạng thái (Chương 1.3, 1.8). Session đã nằm trong PostgreSQL; tra session là một truy vấn theo khóa chính, chi phí rất nhỏ. Nhiều bản sau load balancer học ở Chương 4.7.</td></tr>
+            <tr><td>6</td><td>Bác bỏ</td><td>Feature flag chỉ bảo vệ phần code nằm sau cờ. Migration, cấu hình, base image và dependency không nằm sau cờ nào (Chương 1.12, Câu 8). Muốn tiết kiệm thì thu nhỏ staging, không bỏ.</td></tr>
+            <tr><td>7</td><td>Bác bỏ</td><td>Phát biểu sai (xem phần b). <code>latest</code> làm mất truy vết, mất khả năng rollback và phá vỡ promotion cùng digest (Chương 1.11, 1.12).</td></tr>
+            <tr><td>8</td><td>Bác bỏ</td><td>Dựa trên hiểu nhầm. Viết lại tốn nhiều tháng, rủi ro cao, không mang lại giá trị trực tiếp cho người dùng. Cần đo trước: ELU, độ trễ p99, tải database, giới hạn của nhà cung cấp LLM. Với EAP, nút thắt nhiều khả năng nằm ở LLM và database, không phải ở runtime.</td></tr>
+          </tbody>
+        </table>
+        <p><b>Thang điểm (a):</b> 1 điểm mỗi đề xuất. Cần có kết luận <em>và</em> lý do gắn với EAP. Kết luận đúng mà lý do chung chung, như “microservices phức tạp”, chỉ được 0,5 điểm. Với đề xuất 5, phải tách được phần đúng và phần sai mới được đủ điểm.</p>
+
+        <p><b>(b) Sai về sự thật, hay phụ thuộc bối cảnh.</b></p>
+        <ul>
+          <li><b>Sai: “GraphQL nhanh hơn REST.”</b> Cả hai thường chạy trên HTTP. Tốc độ phụ thuộc vào cách triển khai, số vòng gọi và khả năng cache, không phụ thuộc kiểu API. GraphQL có thể giảm số vòng gọi, nhưng thường khó tận dụng cache HTTP hơn.</li>
+          <li><b>Sai: “SSE không hỗ trợ HTTP/2, bị giới hạn 6 kết nối.”</b> SSE chạy tốt trên HTTP/2. Giới hạn khoảng 6 kết nối đồng thời tới một tên miền là giới hạn của trình duyệt với HTTP/1.1. Với HTTP/2, các stream dùng chung một kết nối, và số stream đồng thời do client và server thỏa thuận, thường mặc định 100. EAP đã dùng HTTP/2 giữa trình duyệt và Nginx (Chương 1.6).</li>
+          <li><b>Sai: “Dùng <code>latest</code> để các bản đang chạy luôn là phiên bản mới nhất.”</b> Tag chỉ là cái tên trỏ tới một image. Đẩy image mới lên không làm container đang chạy tự đổi. Bản nào được tạo lại thì kéo image mới, bản còn lại vẫn chạy image cũ. Kết quả là nhiều phiên bản chạy lẫn lộn, và không ai biết bản nào đang chạy.</li>
+          <li><b>Sai: “Node.js đơn luồng nên không phù hợp.”</b> JavaScript chạy trên một thread, nhưng I/O không chặn, có thread pool của libuv, và có worker threads cho việc CPU. Với tải chủ yếu là chờ I/O như EAP, một process phục vụ được rất nhiều kết nối. Việc CPU đã được tách ra (Piscina, worker OCR). Muốn dùng nhiều lõi thì chạy nhiều process.</li>
+          <li><b>Phụ thuộc bối cảnh, không sai:</b> microservices và mỗi service một database (1); Kafka (2); nhiều bản API (5). Chúng đúng với tổ chức và quy mô khác, sai với bối cảnh hiện tại của EAP.</li>
+        </ul>
+        <p><b>Thang điểm (b):</b> 0,75 điểm cho mỗi phát biểu sai được chỉ ra kèm điều đúng, tối đa 3 điểm. Thêm 1 điểm nếu phân biệt rõ nhóm phụ thuộc bối cảnh.</p>
+
+        <p><b>(c) ADR tham khảo.</b></p>
+        <pre><code>ADR-014: Kiến trúc cho giai đoạn 60 tenant — giữ monolith có module, tách worker OCR
+
+Bối cảnh
+  20 → 60 tenant trong quý tới. Đội 6 người, 1 máy chủ 2 vCPU / 4 GB.
+  Số đo hiện tại (cần cập nhật): ELU trung bình 0,25, p95 API 180 ms (không tính LLM),
+  PostgreSQL CPU 20%. OCR cho tài liệu scan là nhu cầu mới, hồ sơ tài nguyên khác hẳn
+  (CPU nặng, 600 MB mỗi process). Một máy chủ là điểm lỗi đơn lẻ.
+
+Các phương án
+  A. Microservices trên Kubernetes (đề xuất của trợ lý AI).
+  B. Giữ monolith có module; tách worker OCR sang máy riêng; chuẩn bị chạy 2 bản API.
+  C. Giữ nguyên tất cả, chỉ nâng cấp máy chủ.
+
+Quyết định
+  Chọn B. A có chi phí vận hành và độ phức tạp phân tán vượt năng lực đội,
+  trong khi số đo chưa cho thấy giới hạn nào mà B không giải quyết được.
+  C không giải quyết OCR (tranh CPU với chat) và vẫn là điểm lỗi đơn lẻ.
+
+Hệ quả
+  + Ít công nghệ mới; dùng lại job trong PostgreSQL, Compose, promotion sẵn có.
+  + Worker OCR mở rộng độc lập; chat không bị ảnh hưởng.
+  − Vẫn deploy cả monolith cho mọi thay đổi.
+  − Chạy 2 bản API cần load balancer và deploy lần lượt (Chương 4.7).
+
+Điều kiện xem xét lại
+  ELU trung bình > 0,7 kéo dài; cần deploy độc lập giữa các đội;
+  số người trong đội > 15; một module cần quy mô khác hẳn phần còn lại.</code></pre>
+        <p><b>Thang điểm (c), 4 điểm:</b></p>
+        <ul>
+          <li>Bối cảnh có số liệu, hoặc ghi rõ số liệu cần có: 1 điểm.</li>
+          <li>Ít nhất hai phương án thật sự khác nhau: 1 điểm.</li>
+          <li>Quyết định kèm lý do và hệ quả, cả mặt tốt lẫn mặt xấu: 1 điểm.</li>
+          <li>Điều kiện xem xét lại đo được: 1 điểm.</li>
+        </ul>
+
+        <p><b>(d) Thông tin cần có và quy trình đánh giá đề xuất của AI.</b></p>
+        <p>Thông tin cần có trước khi chốt:</p>
+        <ul>
+          <li>Số luồng chat đồng thời lúc cao điểm, hiện tại và dự kiến.</li>
+          <li>Số tài liệu và số trang tải lên mỗi ngày, và tỉ lệ tài liệu scan.</li>
+          <li>ELU, độ trễ p95/p99 và mức dùng bộ nhớ hiện tại.</li>
+          <li>Tải của PostgreSQL và số kết nối.</li>
+          <li>Giới hạn tốc độ và chi phí của nhà cung cấp LLM.</li>
+          <li>Cam kết về thời gian hoạt động với khách hàng, nếu có.</li>
+          <li>Ngân sách hạ tầng.</li>
+          <li>Kỹ năng hiện có của đội.</li>
+        </ul>
+        <p>Quy trình chung để đánh giá đề xuất kỹ thuật do AI tạo ra:</p>
+        <ol>
+          <li><b>Tách từng khẳng định</b> trong câu trả lời ra riêng.</li>
+          <li><b>Phân loại</b> mỗi khẳng định là sự thật kỹ thuật, nguyên lý hay khuyến nghị phụ thuộc bối cảnh.</li>
+          <li><b>Kiểm chứng sự thật</b> bằng tài liệu chính thức. Một câu trả lời tự tin không phải là bằng chứng.</li>
+          <li><b>Với khuyến nghị,</b> hỏi giả định về bối cảnh là gì, và so với bối cảnh thật của mình.</li>
+          <li><b>Tìm chi phí</b> mà đề xuất không nhắc tới.</li>
+          <li><b>Quyết định dựa trên số đo</b>, ghi lại bằng ADR.</li>
+        </ol>
+        <p>AI là nguồn ý tưởng tốt, nhưng trách nhiệm về quyết định vẫn thuộc về kiến trúc sư.</p>
+        <p><b>Thang điểm (d), 4 điểm:</b></p>
+        <ul>
+          <li>Ít nhất 5 loại thông tin cụ thể, có thể đo được: 2 điểm.</li>
+          <li>Quy trình đánh giá có bước kiểm chứng sự thật, bước làm rõ bối cảnh và bước nhận diện chi phí: 2 điểm.</li>
+        </ul>
+      </div></details>
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────── TỰ CHẤM ─────────────────────────────── -->
+  <section id="tu-cham">
+    <h2>Bảng tự chấm</h2>
+    <p>Chép bảng này ra giấy hoặc file của bạn, điền điểm sau khi chấm từng cấp độ.</p>
+    <table>
+      <thead><tr><th style="width:18%">Cấp độ</th><th>Câu</th><th style="width:12%">Điểm tối đa</th><th style="width:14%">Điểm của bạn</th><th style="width:12%">Ngưỡng đạt</th></tr></thead>
+      <tbody>
+        <tr><td>Level 1</td><td>Câu 1–8</td><td>20</td><td></td><td>14</td></tr>
+        <tr><td>Level 2</td><td>Câu 9 (12), Câu 10 (10), Câu 11 (8)</td><td>30</td><td></td><td>20</td></tr>
+        <tr><td>Level 3</td><td>Câu 12: a (6), b (5), c (6), d (6), e (4), f (3)</td><td>30</td><td></td><td>20</td></tr>
+        <tr><td>Level 4</td><td>Câu 13: a (8), b (4), c (4), d (4)</td><td>20</td><td></td><td>13</td></tr>
+        <tr><td><b>Tổng</b></td><td></td><td><b>100</b></td><td></td><td></td></tr>
+      </tbody>
+    </table>
+    <p>Cấp độ của bạn là cấp độ cao nhất mà bạn đạt, với điều kiện mọi cấp độ bên dưới cũng đạt. Ví dụ: 16 + 23 + 18 + 15 là đạt Level 2, dù Level 4 vượt ngưỡng. Một thiết kế tốt mà không có nền tảng phân tích vững thường là may mắn, và sẽ không lặp lại được.</p>
+  </section>
+
+  <!-- ─────────────────────────────── ÔN TẬP ─────────────────────────────── -->
+  <section id="on-tap">
+    <h2>Ôn tập theo kết quả</h2>
+    <p>Mất điểm ở đâu, ôn lại ở đó. Bảng dưới gắn từng nhóm lỗi với chương và mục cần đọc lại.</p>
+    <table>
+      <thead><tr><th style="width:36%">Bạn mất điểm ở</th><th>Ôn lại</th></tr></thead>
+      <tbody>
+        <tr><td>Câu 1, 2, sự cố B, đề xuất 8</td><td><a href="../chapters/p1/c09.html">1.9</a> (process, thread, I/O) và <a href="../chapters/p1/c10.html">1.10</a> (event loop, concurrency và parallelism, chặn event loop, backpressure)</td></tr>
+        <tr><td>Câu 3, đề xuất 3</td><td><a href="../chapters/p1/c07.html">1.7</a> (mã trạng thái, ETag, idempotency, REST và GraphQL) và <a href="../chapters/p1/c04.html">1.4</a> (ranh giới tin cậy)</td></tr>
+        <tr><td>Câu 4, 7, Câu 9 phần mạng, đề xuất 4</td><td><a href="../chapters/p1/c05.html">1.5</a> (địa chỉ, port, loopback, RTT) và <a href="../chapters/p1/c06.html">1.6</a> (DNS, TLS, HTTP/2, SSE, proxy đệm)</td></tr>
+        <tr><td>Câu 9 phần backend, sự cố C</td><td><a href="../chapters/p1/c08.html">1.8</a> (middleware, session, pool, transaction) và <a href="../chapters/p1/c10.html">1.10</a> (race condition, UPDATE có điều kiện)</td></tr>
+        <tr><td>Câu 5, 8, sự cố A, Câu 12d, đề xuất 7</td><td><a href="../chapters/p1/c11.html">1.11</a> (container, image, volume, mạng của Docker, Dockerfile, Compose, deploy) và <a href="../chapters/p1/c09.html">1.9</a> (tín hiệu, tắt có trật tự)</td></tr>
+        <tr><td>Câu 6, Câu 12e, đề xuất 6</td><td><a href="../chapters/p1/c12.html">1.12</a> (môi trường, cấu hình, secret, dữ liệu, feature flag, promotion) và <a href="../chapters/p1/c03.html">1.3</a> (cấu hình, artifact)</td></tr>
+        <tr><td>Câu 11, Câu 12a</td><td><a href="../chapters/p1/c01.html">1.1</a> (thành phần, điểm lỗi đơn lẻ, tư duy kiến trúc) và <a href="../chapters/p1/c03.html">1.3</a> (state và code)</td></tr>
+        <tr><td>Câu 12c, 12f</td><td><a href="../chapters/p1/c10.html">1.10</a> (Little's law, giới hạn đồng thời, hàng đợi có giới hạn) và <a href="../chapters/p1/c09.html">1.9</a> (ngân sách tài nguyên)</td></tr>
+        <tr><td>Câu 13 nói chung</td><td><a href="../chapters/p1/c01.html">1.1</a> (trade-off, ADR) và <a href="../chapters/p1/c02.html">1.2</a> (quyết định sớm và quyết định trì hoãn)</td></tr>
+      </tbody>
+    </table>
+    <aside class="callout" data-kind="note">
+      <p><b>Tiếp theo:</b> <a href="../syllabus.html?id=2.1">Phần II bắt đầu với 2.1 Database Fundamentals</a>. Phần II đi sâu vào thành phần đã xuất hiện trong gần như mọi câu của bài này: PostgreSQL, với transaction, isolation level, index và migration. Những chỗ bài này chỉ “nhắc tên”, như SKIP LOCKED, <code>CREATE INDEX CONCURRENTLY</code> hay expand/contract, sẽ được dạy kỹ ở đó.</p>
+    </aside>
+  </section>
+
+</article>
+<script src="../assets/js/curriculum.js" defer></script>
+<script src="../assets/js/search-index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="../assets/js/app.js" defer></script>
+</body>
+</html>
