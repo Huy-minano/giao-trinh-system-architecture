@@ -57,3 +57,7 @@ node tools/check.mjs --write-plan   # cập nhật bảng đợt trong docs/PLAN
 ```
 
 Tiến độ học lưu trong LocalStorage với khóa `sa-course:v1`. Xóa khóa này để học lại từ đầu.
+
+## Deploy
+
+Mỗi lần push vào `main`, GitHub Actions (`.github/workflows/pages.yml`) build lại chỉ mục tìm kiếm, chạy `tools/check.mjs`, rồi deploy phần trang web lên GitHub Pages. `docs/` và `tools/` không được đưa lên trang. Cần bật một lần: Settings → Pages → Source: **GitHub Actions**.
